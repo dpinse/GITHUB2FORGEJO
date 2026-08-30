@@ -4,6 +4,10 @@
 # replaced by a stub through the MIGRATE_BIN / SUPERCRONIC_BIN /
 # RUN_MIGRATION_BIN seams those scripts read.
 
+# `run -127` below is a bats 1.5 feature; declare the floor so an older bats
+# fails loudly here instead of silently mis-running the suite.
+bats_require_minimum_version 1.5.0
+
 ENTRYPOINT="$BATS_TEST_DIRNAME/../docker-entrypoint.sh"
 RUNNER="$BATS_TEST_DIRNAME/../run-migration.sh"
 
@@ -95,6 +99,19 @@ setup() {
 
 	run bash "$RUNNER"
 	[[ "$output" == *"TERM_SEEN=dumb"* ]]
+}
+
+@test "runner: a missing migration binary still brackets the run" {
+	# 127 from a bad MIGRATE_BIN means the migration never started, so the
+	# closing note about validation and the GitHub fetch does not apply to it.
+	# Pinned so the brackets keep framing the failure rather than vanishing.
+	export MIGRATE_BIN="$STUBS/does-not-exist"
+	# `run -127` rather than a bare `run`: it asserts the code and keeps bats
+	# from warning that an unexpected 127 escaped.
+	run -127 bash "$RUNNER"
+	[[ "$output" == *"migration run started"* ]]
+	[[ "$output" == *"migration run finished"* ]]
+	[[ "$output" == *"exit 127"* ]]
 }
 
 @test "entrypoint: unset CRON_SCHEDULE runs the migration script once" {
