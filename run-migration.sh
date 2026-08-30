@@ -5,9 +5,11 @@
 # MIGRATE_BIN exists so test/schedule.bats can point at a stub; in the image
 # it resolves to the installed migration script.
 
-# No `set -u`: every variable here is already read through a ${VAR:-default}
-# guard, and `set -u` makes bash 3.2 error on "${#array[@]}" for an empty
-# array — which would break these tests on a stock macOS /bin/bash.
+# No `set -e`: this script's whole job is to run the migration, capture what it
+# exits with, and still print the closing log line — an early abort would skip
+# it. No `set -u` either; every variable below is read through a
+# ${VAR:-default}. `pipefail` is inert today (this file has no pipelines) but
+# stops a future edit that adds one from silently swallowing a failure.
 set -o pipefail
 
 MIGRATE_BIN="${MIGRATE_BIN:-/usr/local/bin/github-forgejo-migrate}"
