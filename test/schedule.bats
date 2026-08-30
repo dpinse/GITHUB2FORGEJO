@@ -96,3 +96,35 @@ setup() {
 	run bash "$RUNNER"
 	[[ "$output" == *"TERM_SEEN=dumb"* ]]
 }
+
+@test "entrypoint: unset CRON_SCHEDULE runs the migration script once" {
+	run bash "$ENTRYPOINT"
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"MIGRATE_RAN"* ]]
+	[[ "$output" != *"SUPERCRONIC_RAN"* ]]
+	[[ "$output" != *"migration run started"* ]]
+}
+
+@test "entrypoint: empty CRON_SCHEDULE runs the migration script once" {
+	export CRON_SCHEDULE=""
+	run bash "$ENTRYPOINT"
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"MIGRATE_RAN"* ]]
+	[[ "$output" != *"SUPERCRONIC_RAN"* ]]
+}
+
+@test "entrypoint: one-shot mode forwards its arguments" {
+	run bash "$ENTRYPOINT" --some-flag value
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"MIGRATE_RAN args=--some-flag value"* ]]
+}
+
+@test "entrypoint: one-shot mode does not pre-flight the config" {
+	# No prompting is possible under a scheduler, so scheduled mode demands
+	# complete config. One-shot mode must NOT, or it would break the
+	# interactive path the script has always had.
+	unset FORGEJO_TOKEN
+	run bash "$ENTRYPOINT"
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"MIGRATE_RAN"* ]]
+}
