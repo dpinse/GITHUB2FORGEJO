@@ -233,6 +233,37 @@ setup() {
 	[[ "$output" == *"SUPERCRONIC_RAN"* ]]
 }
 
+@test "entrypoint: a missing supercronic is not blamed on the cron expression" {
+	export CRON_SCHEDULE="@daily"
+	export SUPERCRONIC_BIN="$STUBS/not-installed"
+	run bash "$ENTRYPOINT"
+	[ "$status" -ne 0 ]
+	[[ "$output" == *"supercronic is missing"* ]]
+	[[ "$output" != *"not a valid cron expression"* ]]
+}
+
+@test "entrypoint: a missing run-migration fails fast rather than looking transient" {
+	# The crontab points cron at this same path, so tolerating it would mean
+	# every future tick failing silently and indistinguishably from an outage.
+	export CRON_SCHEDULE="@daily"
+	export RUN_MIGRATION_BIN="$STUBS/not-installed"
+	run bash "$ENTRYPOINT"
+	[ "$status" -ne 0 ]
+	[[ "$output" == *"run-migration is missing"* ]]
+	[[ "$output" != *"starting the scheduler anyway"* ]]
+	[[ "$output" != *"SUPERCRONIC_RAN"* ]]
+}
+
+@test "entrypoint: FORCE_SYNC only warns for values the migration script reads as yes" {
+	# github-forgejo-migrate.sh lowercases then matches ^y(es)?$, so "Yolo" is
+	# No to it. The banner must not claim deletions that will not happen.
+	export CRON_SCHEDULE="@daily"
+	export FORCE_SYNC=Yolo
+	run bash "$ENTRYPOINT"
+	[ "$status" -eq 0 ]
+	[[ "$output" != *"WARNING"* ]]
+}
+
 @test "entrypoint: reports the schedule it is running on" {
 	export CRON_SCHEDULE="0 3 * * *"
 	run bash "$ENTRYPOINT"

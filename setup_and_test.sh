@@ -7,6 +7,7 @@
 #
 # Individual test files:
 #   bats test/validation.bats    # input validation, no Docker
+#   bats test/schedule.bats      # scheduler entrypoint, no Docker
 #   bats test/strategy.bats      # clone, mirror pull, mirror push
 #   bats test/visibility.bats    # public, private, both
 #   bats test/options.bats       # dry-run, forks, archive, sort, force-sync
@@ -14,7 +15,7 @@
 set -e
 
 echo "=== Validation tests (no Docker) ==="
-bats test/validation.bats
+bats test/validation.bats test/schedule.bats
 
 if [ -z "$GITHUB_USER" ] || [ -z "$GITHUB_TOKEN" ]; then
 	echo ""
