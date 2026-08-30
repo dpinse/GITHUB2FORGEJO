@@ -77,6 +77,13 @@ Splitting the two scripts is what lets the startup pass and the cron tick share 
 - `test/strategy.bats` — two-run push-mirror assertion.
 - `Dockerfile` — `tzdata`, supercronic install, new entrypoint, test-stage `CMD`.
 - `docker-compose.yml` — `schedule` service; `CRON_SCHEDULE=` override on `migrate`.
+- `.dockerignore` — allowlist the two new scripts. **Already applied** during
+  Task 2 execution: the file admits only `github-forgejo-migrate.sh` and
+  `test/**`, so without `!docker-entrypoint.sh` and `!run-migration.sh` the new
+  scripts never reach the image and every containerised test that shells out to
+  them exits 127. It is untracked and belongs to the pending Docker-setup
+  commit (`TODO.md` item 6), so it is left uncommitted — **it must be included
+  when that commit is made.**
 - `.github/workflows/ci.yml` — three explicit lists.
 - `.env.example`, `README.md`, `DESIGN.md`, `TODO.md` — docs.
 
