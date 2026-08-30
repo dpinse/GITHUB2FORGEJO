@@ -128,3 +128,97 @@ setup() {
 	[ "$status" -eq 0 ]
 	[[ "$output" == *"MIGRATE_RAN"* ]]
 }
+
+@test "entrypoint: valid schedule runs one pass then hands off to supercronic" {
+	export CRON_SCHEDULE="0 3 * * *"
+	run bash "$ENTRYPOINT"
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"migration run started"* ]]
+	[[ "$output" == *"MIGRATE_RAN"* ]]
+	[[ "$output" == *"SUPERCRONIC_RAN"* ]]
+}
+
+@test "entrypoint: the generated crontab pairs the schedule with the runner" {
+	export CRON_SCHEDULE="0 3 * * *"
+	run bash "$ENTRYPOINT"
+	[ "$status" -eq 0 ]
+	[ -f "$CRONTAB_PATH" ]
+	[[ "$(cat "$CRONTAB_PATH")" == "0 3 * * * $RUNNER" ]]
+}
+
+@test "entrypoint: an unparseable schedule kills the container at startup" {
+	export CRON_SCHEDULE="nonsense"
+	export SUPERCRONIC_BIN="$STUBS/supercronic-bad"
+	run bash "$ENTRYPOINT"
+	[ "$status" -ne 0 ]
+	[[ "$output" == *"CRON_SCHEDULE"* ]]
+	[[ "$output" == *"syntax error"* ]]
+	[[ "$output" != *"MIGRATE_RAN"* ]]
+}
+
+@test "entrypoint: scheduled mode rejects incomplete config instead of prompting" {
+	export CRON_SCHEDULE="@daily"
+	unset FORGEJO_TOKEN
+	run bash "$ENTRYPOINT"
+	[ "$status" -ne 0 ]
+	[[ "$output" == *"FORGEJO_TOKEN"* ]]
+	[[ "$output" != *"MIGRATE_RAN"* ]]
+	[[ "$output" != *"SUPERCRONIC_RAN"* ]]
+}
+
+@test "entrypoint: scheduled mode names every missing variable at once" {
+	export CRON_SCHEDULE="@daily"
+	unset FORGEJO_TOKEN FORGEJO_USER GITHUB_USER
+	run bash "$ENTRYPOINT"
+	[ "$status" -ne 0 ]
+	[[ "$output" == *"GITHUB_USER"* ]]
+	[[ "$output" == *"FORGEJO_USER"* ]]
+	[[ "$output" == *"FORGEJO_TOKEN"* ]]
+}
+
+@test "entrypoint: push direction additionally requires GITHUB_TOKEN" {
+	export CRON_SCHEDULE="@daily"
+	export MIRROR_DIRECTION=push
+	run bash "$ENTRYPOINT"
+	[ "$status" -ne 0 ]
+	[[ "$output" == *"GITHUB_TOKEN"* ]]
+
+	export GITHUB_TOKEN=faketoken
+	run bash "$ENTRYPOINT"
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"SUPERCRONIC_RAN"* ]]
+}
+
+@test "entrypoint: warns loudly when FORCE_SYNC deletes on a timer" {
+	export CRON_SCHEDULE="@daily"
+	export FORCE_SYNC=Yes
+	run bash "$ENTRYPOINT"
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"WARNING"* ]]
+	[[ "$output" == *"FORCE_SYNC"* ]]
+	[[ "$output" == *"DELETE"* ]]
+}
+
+@test "entrypoint: no FORCE_SYNC warning when it is off" {
+	export CRON_SCHEDULE="@daily"
+	export FORCE_SYNC=No
+	run bash "$ENTRYPOINT"
+	[ "$status" -eq 0 ]
+	[[ "$output" != *"FORCE_SYNC"* ]]
+}
+
+@test "entrypoint: a failing startup pass still hands off to supercronic" {
+	export CRON_SCHEDULE="@daily"
+	export MIGRATE_BIN="$STUBS/migrate-fail"
+	run bash "$ENTRYPOINT"
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"exited non-zero"* ]]
+	[[ "$output" == *"SUPERCRONIC_RAN"* ]]
+}
+
+@test "entrypoint: reports the schedule it is running on" {
+	export CRON_SCHEDULE="0 3 * * *"
+	run bash "$ENTRYPOINT"
+	[[ "$output" == *"0 3 * * *"* ]]
+	[[ "$output" == *"UTC"* ]]
+}
