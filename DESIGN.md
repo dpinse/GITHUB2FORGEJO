@@ -200,3 +200,71 @@ Dockerfile a plain `docker build` on an amd64 runner cannot exercise. A wrong
 arm64 checksum would otherwise stay invisible until someone on Apple Silicon or
 an ARM server tried to build. It builds without pushing, and separately asserts
 that an unknown architecture fails.
+
+## The scheduler
+
+### supercronic, not busybox `crond`
+
+`crond` is already in the Alpine base and would have cost no new dependency. It
+was rejected on one point: cron jobs under `crond` do not inherit the container
+environment, and this tool's entire configuration surface is environment
+variables fed by Compose's `env_file`. Bridging that means the entrypoint
+writing `export -p` output -- `GITHUB_TOKEN` and `FORGEJO_TOKEN` included -- to
+a file the job sources. That puts secrets on the container filesystem and
+contradicts the property stated at the bottom of the `Dockerfile`: the script
+holds no state and writes nothing. Paying for a convenience feature with a
+security regression is the wrong trade.
+
+supercronic inherits the parent environment, logs to stdout/stderr rather than
+syslog, and runs unprivileged, so `USER 10001` survives. Verified: the only
+thing written to disk in scheduled mode is `/tmp/crontab`, which contains the
+schedule and the runner path and no credential.
+
+Note that supercronic parses with `gorhill/cronexpr`, **not** `robfig/cron`.
+`@every 6h` does not exist here -- the descriptors are `@yearly`, `@annually`,
+`@monthly`, `@weekly`, `@daily`, `@hourly`, plus standard 5-field expressions.
+
+### No lockfile
+
+An earlier draft guarded overlapping runs with `flock`. Dropped once upstream
+confirmed supercronic already waits for a job to finish before scheduling it
+again; overlap is opt-in via `-overlapping`, which is not passed.
+
+### The entrypoint switches on a variable, not a flag
+
+`CRON_SCHEDULE` being non-empty *is* the mode switch, and the one-shot `exec` is
+the first thing `docker-entrypoint.sh` does -- before any logging or validation,
+so nothing can make the default path behave differently from the old image.
+`exec` also matters for its own sake: it keeps the migration script at PID 1,
+exactly as when it was the ENTRYPOINT, so signals still reach it.
+
+The catch this creates is on the Compose side. Both `migrate` and `schedule`
+read the same `.env`, so `migrate` pins `CRON_SCHEDULE=` empty in an
+`environment:` block. Without it, setting a schedule would quietly turn
+`docker compose run --rm migrate` into a container that never exits.
+
+### Config is validated up front, in scheduled mode only
+
+`or_default()` prompts for anything unset. Under a scheduler there is no TTY, so
+that `read` hits EOF and returns *empty* rather than failing -- the migration
+would run with blank values instead of stopping. Hence the pre-flight check.
+
+It is deliberately scoped to scheduled mode. Applying it to one-shot runs would
+break the interactive prompting the script has always had.
+
+### Broken images fail differently from bad luck
+
+Three failure modes were deliberately separated after review, because each one
+otherwise impersonated something else:
+
+- A missing `supercronic` used to surface as "not a valid cron expression",
+  sending you to check a schedule that was fine. It is now distinguished by
+  exit 126/127 and named.
+- A missing `run-migration` used to be absorbed by the outage-tolerant startup
+  path and read as transient. It is not: the crontab names the same path, so
+  every later tick would fail identically and silently. It now fails fast.
+- `log()` writes to stderr, matching `github-forgejo-migrate.sh`, so the reason
+  a container died reaches whatever is reading the error stream.
+
+The startup pass stays non-fatal for *genuine* transient failures -- a GitHub
+outage at container start must not cost you the scheduler.

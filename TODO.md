@@ -6,6 +6,15 @@ Ordered by value. Context for each item is in `HANDOVER.md` and `DESIGN.md`.
 
 ### 1. Push mirrors duplicate on every re-run
 
+**Now urgent.** `CRON_SCHEDULE` turns this from a footgun you hit on an
+occasional manual re-run into one duplicate push mirror per repo per tick.
+`@daily` with `MIRROR_DIRECTION=push` accumulates thirty stale configs a
+month, all pushing the same content to the same place. Do not schedule a
+push-mirror setup until this is fixed. The fix, its test and its rationale
+are written up as Task 1 of
+`docs/superpowers/plans/2026-08-28-cron-scheduler.md`; it was deferred only
+because its test is E2E and needs a `GITHUB_TOKEN` plus host `bats`/`jq`.
+
 `github-forgejo-migrate.sh:606` gates the push-mirror block on `success = true`,
 and the `already exists` branch sets `success=true`. So re-running with
 `STRATEGY=mirror MIRROR_DIRECTION=push` POSTs another push mirror for a repo
@@ -43,6 +52,12 @@ rather than failing it.
 Reproduced locally, never run on a runner. First push will confirm the `npm
 install -g bats` step and the `docker compose run --rm --build test` step behave
 on `ubuntu-latest`.
+
+Two newer jobs to watch as well: the `multiarch` job needs QEMU on the runner
+to build `linux/arm64`, and the `validation` job now also runs
+`test/schedule.bats`. Note `validation.bats` reaches `api.github.com` despite
+being labelled credential-free, and `safe_curl` sets no `--max-time`, so a
+network stall hangs the job rather than failing it -- seen locally.
 
 ## Operations
 
@@ -104,30 +119,9 @@ around; only public pull mirrors escape it, since they need no credential.
 accepting that rotation means re-creating private mirrors. If tokens are rotated
 on a schedule, this needs the tooling rather than the manual procedure.
 
-## Housekeeping
-
-### 6. Commit the work
-
-Everything is uncommitted. Suggested split, following the repo's existing
-`feature:`/`chore:` prefixes:
-- Docker setup — `Dockerfile`, `.dockerignore`, `docker-compose.yml`,
-  `.env.example`, `.gitattributes`, `.gitignore`, README
-- `test/helpers/forgejo.bash`
-- `MAX_REMOTE_REFS` guard + `lint.sh` newline
-- CI workflow
-- These three docs
-
-### 7. Normalise the working tree's line endings
-
-```bash
-git add --renormalize . && git checkout-index -f -a
-```
-
-Until then `lint.sh` and `shellcheck` can't pass locally. See `HANDOVER.md`.
-
 ## Possible improvements
 
-### 8. Migrate more than git data
+### 6. Migrate more than git data
 
 Only branches/tags/commits cross over today. Forgejo's migrate API also accepts
 `issues`, `pull_requests`, `labels`, `milestones`, `releases`, `wiki` and `lfs`,
@@ -135,7 +129,7 @@ all defaulting to false because the payload omits them. Exposing them as env
 vars would be a small change; note they only apply to `clone`, since pull
 mirrors re-sync git data only. `description` is also currently dropped.
 
-### 9. Publish the image
+### 7. Publish the image
 
 If others should `docker run` without building, add a release job pushing to
 `ghcr.io/dpinse/github2forgejo`. The Dockerfile already carries OCI labels.
