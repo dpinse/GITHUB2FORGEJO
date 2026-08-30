@@ -61,7 +61,11 @@ LABEL org.opencontainers.image.title="GitHub2Forgejo" \
 # Pinned by version and checksum. Upstream publishes sha1, not sha256; that is
 # weaker, but subverting a pinned URL + pinned digest needs a second preimage
 # rather than a collision.
-ARG TARGETARCH=amd64
+# TARGETARCH is populated by BuildKit. Deliberately given no default: with
+# one, a builder that does not set it would silently bake an amd64 binary
+# into an arm64 image, which fails at runtime instead of at build time.
+# Empty falls through to the *) case below and stops the build.
+ARG TARGETARCH
 ARG SUPERCRONIC_VERSION=v0.2.49
 RUN set -eux; \
 	case "$TARGETARCH" in \

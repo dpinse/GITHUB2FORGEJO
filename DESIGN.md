@@ -163,3 +163,40 @@ a pull mirror be archived.
 
 Caveat: the fixture had no tags, so tag transfer is unobserved, though tags ride
 the same ref fetch as branches.
+
+## Multi-architecture images
+
+### One pinned checksum per architecture
+
+supercronic ships a separate binary per architecture, each with its own sha1,
+so the install step switches on BuildKit's `TARGETARCH` and carries a pinned
+checksum for `amd64`, `arm64`, `arm` and `386`. Verified by building both
+`linux/amd64` and `linux/arm64` and running each: `sha1sum -c` passes and the
+resulting binary reports `v0.2.49` under emulation.
+
+The rejected alternative was resolving the architecture at *runtime* inside the
+image, which would mean either shipping all four binaries or fetching one on
+container start. Both give up the property that matters here: what lands in the
+image is fixed and verified at build time, not chosen on a machine you do not
+control.
+
+### `ARG TARGETARCH` has no default
+
+Deliberately, and this is the subtle part. With `ARG TARGETARCH=amd64`, a
+builder that does not populate the variable silently produces an image of one
+architecture containing an amd64 supercronic. That fails at *runtime*, on
+someone else's machine, with `exec format error` — long after the build looked
+green. With no default the empty value falls through to the `*)` case and stops
+the build immediately, naming the architecture it has no checksum for.
+
+The cost is that a build with BuildKit disabled (`DOCKER_BUILDKIT=0`) fails
+rather than assuming amd64. That is the intended trade: a loud failure beats a
+broken image.
+
+### CI builds both architectures
+
+The `multiarch` job exists because the arch split is the one part of the
+Dockerfile a plain `docker build` on an amd64 runner cannot exercise. A wrong
+arm64 checksum would otherwise stay invisible until someone on Apple Silicon or
+an ARM server tried to build. It builds without pushing, and separately asserts
+that an unknown architecture fails.
