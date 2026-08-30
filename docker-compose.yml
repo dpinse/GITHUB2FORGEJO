@@ -22,6 +22,31 @@ services:
     env_file:
       - path: .env
         required: false
+    # Both services read the same .env, so without this an operator who sets
+    # CRON_SCHEDULE for `schedule` would also turn `docker compose run --rm
+    # migrate` into a container that never exits. One-shot stays one-shot.
+    environment:
+      - CRON_SCHEDULE=
+
+  # Long-running scheduler: re-runs the migration on CRON_SCHEDULE from .env,
+  # picking up repos created or deleted on GitHub since the last pass. Existing
+  # mirrors keep syncing their contents on Forgejo's own interval regardless.
+  #
+  #   docker compose up -d schedule
+  #   docker compose logs -f schedule
+  #
+  # Exits immediately if CRON_SCHEDULE is blank -- that is one-shot mode, which
+  # is what the `migrate` service above is for.
+  schedule:
+    build: .
+    image: github2forgejo:local
+    restart: unless-stopped
+    # No stdin_open/tty: nothing here can answer a prompt, which is why the
+    # entrypoint refuses to start on incomplete configuration rather than
+    # blocking on a read that would never return.
+    env_file:
+      - path: .env
+        required: false
 
   # Runs the credential-free suite without bats or jq installed on the host:
   #   docker compose run --rm --build test
