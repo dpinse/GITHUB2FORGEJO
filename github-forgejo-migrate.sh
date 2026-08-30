@@ -50,7 +50,12 @@ safe_curl() {
 	local response
 	local curl_exit_code
 
-	response=$(curl -sS "$@")
+	# --connect-timeout, deliberately not --max-time: this same helper issues
+	# the migration POST, which can legitimately run for many minutes on a
+	# large repo, so capping total transfer would break real migrations. A
+	# stalled *connection* has no such excuse, and without this a network
+	# hiccup hangs the caller forever -- it hangs test/validation.bats.
+	response=$(curl -sS --connect-timeout 30 "$@")
 	curl_exit_code=$?
 
 	if [ $curl_exit_code -ne 0 ]; then
