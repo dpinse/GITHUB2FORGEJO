@@ -7,11 +7,39 @@
 # Allow specific file types in root directory
 !*.sh
 !*.bash
-!README.md
+# Covers README.md plus HANDOVER.md, TODO.md and DESIGN.md
+!*.md
 !LICENSE
 !.envrc.example
 
-# Allow test directory (bats tests + helpers)
+# Allow the Docker setup (.env itself stays ignored — it holds tokens)
+!Dockerfile
+!.dockerignore
+!docker-compose.yml
+!.env.example
+
+# Allow line-ending normalisation rules
+!.gitattributes
+
+# Allow CI workflows
+!.github/
+!.github/workflows/
+!.github/workflows/*.yml
+
+# Allow test directory (bats tests + helpers).
+# Note: `**` only spans directories when delimited by slashes, so the nested
+# helpers directory needs rules of its own.
 !test/
-!test/**.bats
-!test/**.bash
+!test/*.bats
+!test/*.bash
+!test/helpers/
+!test/helpers/*.bash
+
+# Allow design specs. Same caveat as test/helpers above: each directory
+# level needs its own rule, since `*` stops git descending into them.
+!docs/
+!docs/superpowers/
+!docs/superpowers/specs/
+!docs/superpowers/specs/*.md
+!docs/superpowers/plans/
+!docs/superpowers/plans/*.md

@@ -1,0 +1,7 @@
+# Ignore everything by default. The runtime image needs only the script; the
+# test stage additionally needs the suites.
+*
+!github-forgejo-migrate.sh
+!test/**
+!docker-entrypoint.sh
+!run-migration.sh
