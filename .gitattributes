@@ -1,0 +1,8 @@
+# These files are executed inside Linux containers, where a CRLF shebang makes
+# exec fail outright. Keep them LF regardless of the checkout platform.
+*.sh text eol=lf
+*.bash text eol=lf
+*.bats text eol=lf
+Dockerfile text eol=lf
+docker-compose.yml text eol=lf
+.env.example text eol=lf

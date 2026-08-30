@@ -38,8 +38,10 @@ that no longer exist on GitHub.
 - `bash`
 - `curl`
 - `jq`
-- `docker` (optional, for development environment)
+- `docker` (optional — an alternative to the three above, see
+  [Docker](#2-docker); also used by the development environment)
 - `direnv` (optional, for automated configuration)
+- `bats` (optional, for running the test suites)
 
 ## Usage
 
@@ -73,11 +75,94 @@ variables:
 | `SORT`                   | Sort repos by: `created`, `updated`, `pushed`, or `full_name` (default: `pushed`) |
 | `SORT_DIRECTION`         | Sort direction: `asc` or `desc` (default: `desc`)                                 |
 | `DRY_RUN`                | Set to `Yes` to preview actions without executing (dry run mode, default: `No`)   |
+| `MAX_REMOTE_REFS`        | Skip repos advertising more refs than this (default: `10000`, `0` disables)       |
 
-### 2. Automated Development & Testing Environment
+### 2. Docker
+
+Run the script without installing `bash`, `curl` or `jq` locally. The image is
+~27 MB, holds no state and runs as an unprivileged user — it only talks to the
+GitHub and Forgejo HTTP APIs.
+
+```bash
+docker build -t github2forgejo .
+```
+
+Interactively (`-it` lets the script prompt for anything you don't pass):
+
+```bash
+docker run --rm -it \
+  -e GITHUB_USER=youruser \
+  -e FORGEJO_URL=https://forgejo.example.com \
+  -e FORGEJO_USER=youruser \
+  github2forgejo
+```
+
+Unattended (CI, cron): set every variable you care about, and keep stdin closed
+so the optional-token prompt can't block. Omit `-it` — or redirect from
+`/dev/null` — and every unset variable falls back to its documented default.
+
+```bash
+docker run --rm \
+  -e GITHUB_USER=youruser \
+  -e GITHUB_TOKEN=ghp_xxx \
+  -e FORGEJO_URL=https://forgejo.example.com \
+  -e FORGEJO_USER=youruser \
+  -e FORGEJO_TOKEN=xxx \
+  -e STRATEGY=mirror \
+  -e MIRROR_DIRECTION=pull \
+  github2forgejo </dev/null
+```
+
+Every variable in the table above works as `-e NAME=value`. To keep tokens out
+of your shell history, put them in a `.env` file instead
+(`cp .env.example .env`) and pass `--env-file .env`.
+
+> [!TIP]
+> Colour output relies on `tput`, so the image sets `TERM=xterm`. Pass
+> `-e TERM=dumb` if you want plain, escape-code-free logs.
+
+### 3. Automated Development & Testing Environment
 
 If you want to test the script without setting up a real Forgejo instance, you
 can use the provided Docker environment.
+
+#### Throwaway Forgejo instance (Docker Compose)
+
+`docker-compose.yml` pairs the migration image with a disposable Forgejo v15
+instance. Configuration comes from a `.env` file:
+
+```bash
+cp .env.example .env
+```
+
+Bring the instance up and mint a token:
+
+```bash
+docker compose up -d --wait forgejo
+
+docker compose exec -u git forgejo forgejo admin user create \
+  --admin --username testuser --password 'TestPassw0rd!' \
+  --email test@example.com --must-change-password=false
+
+docker compose exec -u git forgejo forgejo admin user generate-access-token \
+  -u testuser --scopes write:repository,write:user --raw
+```
+
+Put your `GITHUB_USER` in `.env`, along with `FORGEJO_USER=testuser` and the
+token printed above as `FORGEJO_TOKEN`. `FORGEJO_URL` already points at
+`http://forgejo:3000`, the container's address on the compose network. Then:
+
+```bash
+docker compose run --rm migrate
+```
+
+The web UI is on <http://localhost:3000>. `docker compose down -v` removes the
+instance and its data.
+
+> [!NOTE]
+> `docker compose run` attaches stdin, so a fully scripted run should add `-T`
+> and `</dev/null`; otherwise the script waits at any prompt whose variable
+> you left blank in `.env`.
 
 #### Validation Tests (no Docker required)
 
@@ -87,6 +172,17 @@ bats test/validation.bats
 
 Input validation, default values, and settings summary output.
 No credentials needed.
+
+No `bats` or `jq` on your machine? Run the same suite in a container instead:
+
+```bash
+docker compose run --rm --build test
+```
+
+`--build` matters — the suites are baked into the image rather than
+bind-mounted, so line endings are normalised once at build time. The E2E suites
+below can't run this way: their helper drives `docker` and reaches Forgejo on a
+published host port, so run those from the host.
 
 #### E2E Tests (requires Docker + GitHub credentials)
 
@@ -197,6 +293,40 @@ The sort order returned by the GitHub API is preserved through the entire
 migration pipeline — repos are migrated in the exact order requested. Note that
 `full_name` uses case-sensitive ASCII ordering (e.g. `Z` sorts before `a`),
 which is a GitHub API limitation.
+
+### ❓ A repository failed with "Clone timed out"
+
+That limit is Forgejo's, not this script's: `[git.timeout] MIGRATE` defaults to
+600 seconds. Raise it in your instance's `app.ini`:
+
+```ini
+[git.timeout]
+MIGRATE = 1800
+```
+
+For a containerised instance, set the equivalent environment variable —
+`FORGEJO__git_0X2E_timeout__MIGRATE=1800`. The `_0X2E_` escape is how a dotted
+ini section is spelled in an env var; a literal dot is silently ignored. The
+bundled `docker-compose.yml` already sets this.
+
+A raised timeout won't rescue every repo. Forgejo migrates using a mirror-style
+fetch, which negotiates **every** ref the remote advertises — including
+`refs/pull/*`. A heavily forked repo can advertise tens of thousands of them,
+and the fetch may not finish at any reasonable timeout even though a plain
+`git clone` of the same repo takes a second. `octocat/Spoon-Knife` is the
+canonical example: 61,939 refs guarding 132 KB of objects.
+
+`MAX_REMOTE_REFS` (default `10000`) is the guard. Before migrating, the script
+counts the remote's refs with `git ls-remote` and skips anything above the
+limit, turning a stall of many minutes into a one-second skip:
+
+```
+Skipping Spoon-Knife: advertises 61939 refs, over MAX_REMOTE_REFS=10000.
+```
+
+Set `MAX_REMOTE_REFS=0` to disable the check and attempt every repo. The check
+needs `git`; without it the check disables itself and migration proceeds
+unguarded.
 
 ## License
 

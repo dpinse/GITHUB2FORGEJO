@@ -1,0 +1,66 @@
+# Local development / testing stack.
+#
+#   cp .env.example .env                # then fill in your credentials
+#   docker compose up -d forgejo        # throwaway Forgejo on http://localhost:3000
+#   docker compose run --rm migrate     # migrate into it
+#   docker compose down -v              # tear it down, including its data
+#
+# There is deliberately no `depends_on` between the two: `migrate` is just as
+# useful pointed at a real instance — set FORGEJO_URL in .env.
+
+services:
+  migrate:
+    build: .
+    image: github2forgejo:local
+    # Keep stdin/tty attached so the script can prompt for anything .env leaves blank.
+    stdin_open: true
+    tty: true
+    # Every variable from the README table is read from here. Blank entries read as
+    # unset, so the script still falls back to its own defaults or prompts for them.
+    # Optional so the stack works before you've copied .env.example.
+    # `required` needs Compose v2.24+; on older versions drop it and create .env first.
+    env_file:
+      - path: .env
+        required: false
+
+  # Runs the credential-free suite without bats or jq installed on the host:
+  #   docker compose run --rm --build test
+  # --build matters: the suites are baked into the image, not bind-mounted, so
+  # that CRLF normalisation happens once at build time.
+  #
+  # The E2E suites are deliberately not run here — their helper drives `docker`
+  # and reaches Forgejo on a published host port. Run those from the host.
+  test:
+    build:
+      context: .
+      target: test
+
+  # Throwaway Forgejo for testing migrations. v15+ is required for mirror mode
+  # (credentials were not persisted on mirror creation before then).
+  forgejo:
+    image: codeberg.org/forgejo/forgejo:15
+    environment:
+      - USER_UID=1000
+      - USER_GID=1000
+      # Skip the web installer — this instance exists to be thrown away.
+      - FORGEJO__security__INSTALL_LOCK=true
+      - FORGEJO__server__ROOT_URL=http://localhost:3000/
+      - FORGEJO__service__DISABLE_REGISTRATION=false
+      # [git.timeout] MIGRATE, in seconds. The 600s default aborts the clone of
+      # repos with a lot of history or a very large number of refs.
+      # _0X2E_ is how a dotted ini section is spelled in an env var —
+      # a literal dot is silently ignored.
+      - FORGEJO__git_0X2E_timeout__MIGRATE=1800
+    ports:
+      - "3000:3000"
+    volumes:
+      - forgejo-data:/data
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:3000/api/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+
+volumes:
+  forgejo-data:
