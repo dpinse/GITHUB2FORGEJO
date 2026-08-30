@@ -21,6 +21,45 @@ The spec at `docs/superpowers/specs/2026-08-27-cron-scheduler-design.md` was wri
 
 The checksum is SHA-1, because that is what upstream publishes in its release stanza. That is weaker than sha256, but the threat here needs a second preimage for a pinned URL, not a collision, so it holds. Noted rather than silently accepted.
 
+## Execution environment (2026-08-29)
+
+This host has **Docker only** — no `bats`, `jq`, `shellcheck` or `shfmt`, and no
+`GITHUB_TOKEN`. Verified working before execution started. Use these commands in
+place of the host-tool ones written in each task.
+
+**Bats suites** — run through the existing `test` service. The image COPYs and
+CRLF-normalises the files at build time, so this works regardless of the
+working tree's line endings:
+
+```bash
+docker compose run --rm --build test test/schedule.bats
+docker compose run --rm --build test test/validation.bats test/schedule.bats
+```
+
+**Lint** — no `lint.sh`, which needs host `shfmt`/`shellcheck`. Use the same
+images CI uses. These bind-mount the working tree, so run them from
+**PowerShell**: under Git Bash, `$PWD` gets path-mangled on Windows.
+
+```powershell
+docker run --rm -v "${PWD}:/mnt" -w /mnt koalaman/shellcheck:stable docker-entrypoint.sh run-migration.sh
+docker run --rm -v "${PWD}:/mnt" -w /mnt mvdan/shfmt:latest -d docker-entrypoint.sh run-migration.sh
+```
+
+**Lint only the files this branch creates.** Every pre-existing shell file fails
+`shellcheck` with SC1017 (literal carriage return) and produces a whole-file
+`shfmt` diff — that is `TODO.md` item 7, not anything this branch did. Do **not**
+run `git add --renormalize .` to fix it: that stages every file in a tree with a
+lot of uncommitted work and a planned commit split (`TODO.md` item 6). New files
+are LF and lint clean.
+
+Consequence for Task 7: the CI lint lists can be edited but **cannot be verified
+locally at full repo scope**. Verify the new files lint clean, confirm the YAML
+parses, and say plainly that full-repo parity is blocked on item 7.
+
+**Task 1 is deferred.** It needs `GITHUB_TOKEN` and host `bats`/`jq` for its E2E
+test. Tasks 2-8 are all credential-free. **Nothing here should be merged until
+Task 1 is done** — the scheduler automates the push-mirror duplication bug.
+
 ## File structure
 
 **Create:**
