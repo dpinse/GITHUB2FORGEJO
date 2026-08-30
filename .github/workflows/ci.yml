@@ -79,3 +79,36 @@ jobs:
       # Proves the containerised runner in docker-compose.yml actually works.
       - name: Validation suite in the test image
         run: docker compose run --rm --build test
+
+  multiarch:
+    name: multi-arch image build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # QEMU so the arm64 layers can actually execute on an amd64 runner --
+      # the supercronic install runs sha1sum inside the target arch.
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      # Built, not pushed: this only has to prove both architectures resolve a
+      # pinned supercronic binary whose checksum matches. Publishing is a
+      # separate concern (TODO item "Publish the image").
+      #
+      # Worth having in CI because the arch split is the one part of the
+      # Dockerfile that cannot be exercised by a plain `docker build` on an
+      # amd64 runner: a wrong arm64 checksum stays invisible until someone on
+      # Apple Silicon or an ARM server tries to build.
+      - name: Build linux/amd64 and linux/arm64
+        run: |
+          docker buildx build             --platform linux/amd64,linux/arm64             --target runtime             -t github2forgejo:multiarch .
+
+      # TARGETARCH has no default in the Dockerfile on purpose: a builder that
+      # leaves it unset must fail here rather than bake an amd64 binary into an
+      # image of another architecture.
+      - name: Unknown architecture fails the build
+        run: |
+          if docker buildx build --build-arg TARGETARCH=sparc64               --target runtime -t github2forgejo:badarch . >/dev/null 2>&1; then
+            echo "::error::build succeeded for an architecture with no pinned checksum"
+            exit 1
+          fi

@@ -121,6 +121,29 @@ of your shell history, put them in a `.env` file instead
 > Colour output relies on `tput`, so the image sets `TERM=xterm`. Pass
 > `-e TERM=dumb` if you want plain, escape-code-free logs.
 
+#### Architectures
+
+The image builds for `linux/amd64` and `linux/arm64` (and `linux/arm`,
+`linux/386`). A plain `docker build .` picks up your own architecture, so
+Apple Silicon and ARM servers need no extra flags.
+
+To build a foreign architecture, or a multi-arch manifest:
+
+```bash
+# one architecture, loadable into your local daemon
+docker buildx build --platform linux/arm64 --target runtime -t github2forgejo:arm64 --load .
+
+# both at once -- a manifest list, so --load does not apply (it takes one platform)
+docker buildx build --platform linux/amd64,linux/arm64 --target runtime -t github2forgejo:multi .
+```
+
+Each architecture gets its own pinned `supercronic` checksum. A build for one
+that has no entry fails with `no pinned supercronic checksum for TARGETARCH=...`
+rather than producing an image that dies at runtime with `exec format error`.
+To add an architecture, take its sha1 from the
+[supercronic release notes](https://github.com/aptible/supercronic/releases)
+and add a `case` arm in the `Dockerfile`.
+
 ### 3. Automated Development & Testing Environment
 
 If you want to test the script without setting up a real Forgejo instance, you
