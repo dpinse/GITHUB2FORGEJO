@@ -1,0 +1,81 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: shellcheck + shfmt
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # shellcheck ships preinstalled on ubuntu runners.
+      - name: shellcheck
+        run: |
+          shellcheck \
+            github-forgejo-migrate.sh \
+            lint.sh \
+            setup_and_test.sh \
+            test/helpers/forgejo.bash
+
+      # -d exits non-zero on any diff, so formatting drift fails the build.
+      - name: shfmt
+        run: |
+          docker run --rm -v "$PWD:/mnt" -w /mnt mvdan/shfmt:latest \
+            -d github-forgejo-migrate.sh lint.sh setup_and_test.sh test/helpers/forgejo.bash
+
+  validation:
+    name: validation suite
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install bats
+        run: npm install -g bats
+
+      # No credentials and no Docker needed: these cover input validation,
+      # defaults, and the settings summary.
+      - name: bats test/validation.bats
+        run: bats test/validation.bats
+
+  docker:
+    name: image build + smoke test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build runtime image
+        run: docker build -t github2forgejo:ci .
+
+      # Hermetic smoke test: a bad STRATEGY must be rejected before any network
+      # call, so this asserts the image can run the script at all — the check
+      # that would have caught the CRLF shebang breakage.
+      - name: Runtime image rejects invalid input
+        run: |
+          set +e
+          out=$(docker run --rm \
+            -e GITHUB_USER=testuser -e GITHUB_TOKEN=faketoken \
+            -e FORGEJO_URL=http://localhost:3000 -e FORGEJO_USER=testuser \
+            -e FORGEJO_TOKEN=faketoken -e STRATEGY=bogus \
+            github2forgejo:ci </dev/null 2>&1)
+          rc=$?
+          set -e
+          echo "$out"
+          if [ "$rc" -eq 0 ]; then
+            echo "::error::expected a non-zero exit for STRATEGY=bogus"
+            exit 1
+          fi
+          case "$out" in
+            *"Strategy must be either 'mirror' or 'clone'"*) ;;
+            *) echo "::error::validation message missing from output"; exit 1 ;;
+          esac
+
+      # Proves the containerised runner in docker-compose.yml actually works.
+      - name: Validation suite in the test image
+        run: docker compose run --rm --build test
