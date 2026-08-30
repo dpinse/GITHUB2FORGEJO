@@ -20,6 +20,8 @@ jobs:
         run: |
           shellcheck \
             github-forgejo-migrate.sh \
+            docker-entrypoint.sh \
+            run-migration.sh \
             lint.sh \
             setup_and_test.sh \
             test/helpers/forgejo.bash
@@ -28,7 +30,8 @@ jobs:
       - name: shfmt
         run: |
           docker run --rm -v "$PWD:/mnt" -w /mnt mvdan/shfmt:latest \
-            -d github-forgejo-migrate.sh lint.sh setup_and_test.sh test/helpers/forgejo.bash
+            -d github-forgejo-migrate.sh docker-entrypoint.sh run-migration.sh \
+            lint.sh setup_and_test.sh test/helpers/forgejo.bash
 
   validation:
     name: validation suite
@@ -40,9 +43,9 @@ jobs:
         run: npm install -g bats
 
       # No credentials and no Docker needed: these cover input validation,
-      # defaults, and the settings summary.
-      - name: bats test/validation.bats
-        run: bats test/validation.bats
+      # defaults, the settings summary, and the scheduler entrypoint.
+      - name: bats validation + schedule suites
+        run: bats test/validation.bats test/schedule.bats
 
   docker:
     name: image build + smoke test
