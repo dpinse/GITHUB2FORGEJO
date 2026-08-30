@@ -15,6 +15,9 @@
 #   FORCE_SYNC: Whether to delete repositories on Forgejo that no longer exist on GitHub.
 #              Answer Yes (to delete) or No.
 #   VISIBILITY: Which repositories to migrate by visibility: "private", "public", or "both" (default).
+#   MAX_REMOTE_REFS: Skip repositories advertising more than this many refs (default: 10000, 0 disables).
+#                    Guards against heavily forked repos whose refs/pull/* set stalls the migration.
+#                    Requires git; the check disables itself if git is missing.
 #   SORT: Sort repositories by "created", "updated", "pushed", or "full_name" (default: "pushed").
 #   SORT_DIRECTION: Sort direction, "asc" or "desc" (default: "desc").
 
@@ -64,6 +67,14 @@ safe_curl() {
 command_exists bash
 command_exists curl
 command_exists jq
+
+# git is only used for the MAX_REMOTE_REFS pre-flight check below, so it is
+# optional: without it the check simply turns itself off.
+if command -v git >/dev/null 2>&1; then
+	git_available=true
+else
+	git_available=false
+fi
 
 # Function: if the passed variable is empty, prompt the user.
 # The function trims white space from the input.
@@ -257,6 +268,23 @@ else
 	MIGRATE_FORKS=false
 fi
 
+# Get the MAX_REMOTE_REFS setting from the environment or via prompt.
+MAX_REMOTE_REFS=$(or_default "$MAX_REMOTE_REFS" "${yellow}Skip repositories advertising more refs than this (0 disables the check):${reset}" "10000")
+
+# Clean up MAX_REMOTE_REFS input.
+MAX_REMOTE_REFS="$(echo "$MAX_REMOTE_REFS" | tr -d '\n' | xargs)"
+
+if ! [[ "$MAX_REMOTE_REFS" =~ ^[0-9]+$ ]]; then
+	echo -e "${red}Error: MAX_REMOTE_REFS must be a non-negative integer.${reset}" >&2
+	exit 1
+fi
+
+# The check needs git. Fail open rather than refusing to migrate.
+if [ "$MAX_REMOTE_REFS" -gt 0 ] && [ "$git_available" = false ]; then
+	echo -e "${yellow}Note: git is not installed, so the MAX_REMOTE_REFS check is disabled.${reset}"
+	MAX_REMOTE_REFS=0
+fi
+
 # Get the VISIBILITY setting from the environment or via prompt.
 VISIBILITY=$(or_default "$VISIBILITY" "${yellow}Which repositories to migrate? (private/public/both):${reset}" "both")
 
@@ -284,6 +312,7 @@ echo -e "${green}Force sync is set to: ${FORCE_SYNC}${reset}"
 echo -e "${green}Migrate archive status is set to: ${MIGRATE_ARCHIVE_STATUS}${reset}"
 echo -e "${green}Migrate forks is set to: ${MIGRATE_FORKS}${reset}"
 echo -e "${green}Visibility is set to: ${VISIBILITY}${reset}"
+echo -e "${green}Max remote refs is set to: ${MAX_REMOTE_REFS}${reset}"
 echo -e "${green}Dry run is set to: ${DRY_RUN}${reset}"
 if [[ "$STRATEGY" == "mirror" ]]; then
 	echo -e "${green}Mirror direction is set to: ${MIRROR_DIRECTION}${reset}"
@@ -458,6 +487,29 @@ echo "$all_repos" | jq -c '.[]' | while read -r repo; do
 	if [ "$fork_flag" = "true" ] && [ "$MIGRATE_FORKS" = false ]; then
 		echo -e "${yellow}Skipping fork: ${white}$repo_name${reset}"
 		continue
+	fi
+
+	# Pre-flight ref count. A heavily forked repository advertises one ref per
+	# pull request ever opened against it, and Forgejo's migration negotiates
+	# every advertised ref — so such a repo stalls until Forgejo's
+	# [git.timeout] MIGRATE expires, even when its actual content is tiny
+	# (octocat/Spoon-Knife: 61,940 refs, 132 KB of objects). Counting refs first
+	# separates that case from a legitimately large repo, which has many objects
+	# but few refs. Fails open: if the count can't be taken, migrate anyway.
+	if [ "$MAX_REMOTE_REFS" -gt 0 ]; then
+		# Authenticate when possible: private repos need it, and it avoids rate limits.
+		ls_remote_url="$html_url"
+		if [ -n "$GITHUB_TOKEN" ]; then
+			ls_remote_url="https://x-access-token:${GITHUB_TOKEN}@github.com/${full_name}"
+		fi
+		# GIT_TERMINAL_PROMPT=0 and an empty credential helper keep git from
+		# blocking on an interactive password prompt.
+		ref_count=$(GIT_TERMINAL_PROMPT=0 git -c credential.helper= \
+			ls-remote --refs "$ls_remote_url" 2>/dev/null | wc -l | tr -d '[:space:]')
+		if [ -n "$ref_count" ] && [ "$ref_count" -gt "$MAX_REMOTE_REFS" ]; then
+			echo -e "${yellow}Skipping ${white}$repo_name${yellow}: advertises ${ref_count} refs, over MAX_REMOTE_REFS=${MAX_REMOTE_REFS}.${reset}"
+			continue
+		fi
 	fi
 
 	# Prepare status message.
