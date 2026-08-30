@@ -44,12 +44,18 @@ Be honest about these when picking the work up.
 
 ## Environment gotchas
 
-1. **This checkout is CRLF.** `core.autocrlf=true`, so the working copy has CRLF while committed blobs are LF. Consequences: `shellcheck` reports `SC1017` on every line locally, and `lint.sh` can't pass here. The Docker build normalises on copy, so builds work anyway. To fix the working tree:
+1. **Line endings: resolved, but stay alert.** `core.autocrlf=true` is still set, so a *new* file you create outside the `.gitattributes` rules can arrive as CRLF. The tracked shell files were normalised to LF once they were committed, and `shellcheck`/`shfmt` now pass locally at full repo scope. `.gitattributes` pins `*.sh`, `*.bash`, `*.bats`, `Dockerfile`, `docker-compose.yml` and `.env.example` to LF, so fresh clones and further edits are correct. If SC1017 ever reappears on a tracked file:
    ```bash
    git add --renormalize . && git checkout-index -f -a
    ```
-   `.gitattributes` keeps it correct from then on, and fresh clones never see it.
-2. **No `jq`, no `bats` on this host.** Use `docker compose run --rm --build test` for the validation suite. The E2E suites need both installed (or WSL).
+   Note this stages everything, so commit or stash first.
+2. **No `jq`, no `bats`, no `shellcheck`, no `shfmt` on this host.** Use `docker compose run --rm --build test` for the credential-free suites (pass a filename to run one, e.g. `... test schedule.bats`). Lint via the same images CI uses, run from **PowerShell** so the bind mount is not path-mangled:
+   ```powershell
+   docker run --rm -v "${PWD}:/mnt" -w /mnt koalaman/shellcheck:stable <files>
+   docker run --rm -v "${PWD}:/mnt" -w /mnt mvdan/shfmt:latest -d <files>
+   ```
+   The E2E suites still need `bats` and `jq` installed (or WSL) plus a `GITHUB_TOKEN`.
+4. **`validation.bats` reaches the network** despite being labelled credential-free: it calls `api.github.com`, and `safe_curl` sets no `--max-time`. A stall hangs the suite forever instead of failing it. Seen locally. If a test run sits at `ok 1` for minutes, that is why.
 3. **`docker compose run` attaches stdin**, so unattended runs need `-T </dev/null` or the script waits at a prompt.
 
 ## Picking it up

@@ -76,6 +76,8 @@ variables:
 | `SORT_DIRECTION`         | Sort direction: `asc` or `desc` (default: `desc`)                                 |
 | `DRY_RUN`                | Set to `Yes` to preview actions without executing (dry run mode, default: `No`)   |
 | `MAX_REMOTE_REFS`        | Skip repos advertising more refs than this (default: `10000`, `0` disables)       |
+| `CRON_SCHEDULE`          | Cron expression for scheduled runs. Blank (default) = run once and exit           |
+| `TZ`                     | IANA timezone for `CRON_SCHEDULE`, e.g. `America/Toronto` (default: `UTC`)        |
 
 ### 2. Docker
 
@@ -143,6 +145,55 @@ rather than producing an image that dies at runtime with `exec format error`.
 To add an architecture, take its sha1 from the
 [supercronic release notes](https://github.com/aptible/supercronic/releases)
 and add a `case` arm in the `Dockerfile`.
+
+#### Running on a schedule
+
+The `migrate` service runs once and exits. Forgejo keeps mirrored repos'
+*contents* up to date on its own interval, but nothing notices repositories you
+create or delete on GitHub after that run. To keep the *set* of repos in step,
+set a cron expression and use the `schedule` service:
+
+```bash
+# in .env
+CRON_SCHEDULE=0 3 * * *
+TZ=America/Toronto
+```
+
+```bash
+docker compose up -d schedule
+docker compose logs -f schedule
+```
+
+It runs one pass immediately -- so a bad token surfaces now, not at 03:00 --
+then follows the schedule. Each run is bracketed in the log:
+
+```
+===== migration run started 2026-08-30T07:00:00Z =====
+...
+===== migration run finished 2026-08-30T07:01:34Z (exit 0, 94s) =====
+```
+
+A failed run is logged and the schedule continues, so a transient GitHub outage
+does not take the scheduler down. Read that exit code narrowly: the migration
+script has no `set -e` and its per-repo loop runs in a subshell, so the code
+covers validation and the initial GitHub fetch, **not** individual repositories.
+Per-repo failures appear as text above the closing line.
+
+Scheduled mode cannot prompt, so it refuses to start unless `GITHUB_USER`,
+`FORGEJO_URL`, `FORGEJO_USER` and `FORGEJO_TOKEN` are all set (plus
+`GITHUB_TOKEN` when `MIRROR_DIRECTION=push`). It also stops at startup on a
+cron expression that does not parse, rather than running and never firing.
+
+> [!WARNING]
+> `FORCE_SYNC=Yes` together with `CRON_SCHEDULE` means unattended deletion of
+> Forgejo repositories on a timer. It is allowed, and logged as a warning at
+> every startup. Confirm a run with `DRY_RUN=Yes` first.
+
+Two things the scheduler does **not** do:
+
+- **Force content syncs.** Forgejo's own mirror interval handles that.
+- **Notice a stale token.** A rotated GitHub PAT leaves existing mirrors holding
+  the old one and they fail quietly. See the key-rotation notes in `TODO.md`.
 
 ### 3. Automated Development & Testing Environment
 
