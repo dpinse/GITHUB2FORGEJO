@@ -61,7 +61,25 @@ network stall hangs the job rather than failing it -- seen locally.
 
 ## Operations
 
-### 5. Write a key-rotation runbook
+### 5. Bound mid-transfer stalls in `safe_curl`
+
+`--connect-timeout 30` now stops a stalled *connection* hanging a run, which is
+what was hanging `test/validation.bats`. A server that accepts the connection
+and then goes silent still hangs forever, which under `CRON_SCHEDULE` means an
+unattended run wedged indefinitely.
+
+The obvious fix does not work here. `--max-time` and `--speed-limit`/
+`--speed-time` both abort a connection that is open but idle -- and that is
+exactly what a legitimate migration looks like: `POST /api/v1/repos/migrate`
+blocks with no bytes flowing while Forgejo clones server-side, for up to the
+`[git.timeout] MIGRATE` ceiling this repo sets to 1800s. Either flag would kill
+every large migration.
+
+So it needs to be per-call, not global: short timeouts on the GitHub API reads,
+none on the migrate POST. `safe_curl` already forwards `"$@"` to curl, so the
+call sites can pass their own flags without changing the helper.
+
+### 6. Write a key-rotation runbook
 
 Rotation should be rare, but it has to work when it happens — and today nothing
 in the repo tells you what to do, so it would be rediscovered under pressure.
@@ -121,7 +139,7 @@ on a schedule, this needs the tooling rather than the manual procedure.
 
 ## Possible improvements
 
-### 6. Migrate more than git data
+### 7. Migrate more than git data
 
 Only branches/tags/commits cross over today. Forgejo's migrate API also accepts
 `issues`, `pull_requests`, `labels`, `milestones`, `releases`, `wiki` and `lfs`,
@@ -129,7 +147,7 @@ all defaulting to false because the payload omits them. Exposing them as env
 vars would be a small change; note they only apply to `clone`, since pull
 mirrors re-sync git data only. `description` is also currently dropped.
 
-### 7. Publish the image
+### 8. Publish the image
 
 If others should `docker run` without building, add a release job pushing to
 `ghcr.io/dpinse/github2forgejo`. The Dockerfile already carries OCI labels.
