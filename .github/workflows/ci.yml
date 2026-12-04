@@ -3,6 +3,7 @@ name: CI
 on:
   push:
     branches: [main]
+    tags: ['v*.*.*']
   pull_request:
 
 permissions:
@@ -95,8 +96,8 @@ jobs:
       - uses: docker/setup-buildx-action@v3
 
       # Built, not pushed: this only has to prove both architectures resolve a
-      # pinned supercronic binary whose checksum matches. Publishing is a
-      # separate concern (TODO item "Publish the image").
+      # pinned supercronic binary whose checksum matches. The publish job
+      # below pushes, and only once this and every other job has passed.
       #
       # Worth having in CI because the arch split is the one part of the
       # Dockerfile that cannot be exercised by a plain `docker build` on an
@@ -115,3 +116,44 @@ jobs:
             echo "::error::build succeeded for an architecture with no pinned checksum"
             exit 1
           fi
+
+  # Pushes to ghcr.io only after every check above passed, and never for a pull
+  # request. A push to main publishes :edge; a vX.Y.Z tag publishes :X.Y.Z and
+  # :latest. GITHUB_TOKEN is enough to push to the repo owner's own packages.
+  publish:
+    name: publish image
+    if: github.event_name == 'push'
+    needs: [lint, validation, docker, multiarch]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # latest=auto adds :latest for the semver tag only, never for :edge.
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/github2forgejo
+          tags: |
+            type=edge,branch=main
+            type=semver,pattern={{version}}
+          flavor: latest=auto
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: runtime
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
