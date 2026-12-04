@@ -76,6 +76,7 @@ variables:
 | `SORT_DIRECTION`         | Sort direction: `asc` or `desc` (default: `desc`)                                 |
 | `DRY_RUN`                | Set to `Yes` to preview actions without executing (dry run mode, default: `No`)   |
 | `REPAIR_MIRRORS`         | Set to `Yes` to repair broken mirrors with the current `GITHUB_TOKEN` (default: `No`). See below |
+| `MIGRATE_ITEMS`          | Optional extras, comma-separated: `issues`, `pull_requests`, `releases`, `wiki`, `lfs`, `labels`, `milestones`. Pull mirrors only carry `wiki` and `lfs` |
 | `NOTIFY_URL`             | Optional. Gets a plain-text POST when a pass exits non-zero (works with ntfy). Never prompted for |
 | `MAX_REMOTE_REFS`        | Skip repos advertising more refs than this (default: `10000`, `0` disables)       |
 | `CRON_SCHEDULE`          | Cron expression for scheduled runs. Blank (default) = run once and exit           |
@@ -86,6 +87,16 @@ variables:
 Run the script without installing `bash`, `curl` or `jq` locally. The image is
 ~27 MB, holds no state and runs as an unprivileged user — it only talks to the
 GitHub and Forgejo HTTP APIs.
+
+Use the published image (amd64 and arm64): `:latest` is the newest release,
+`:edge` follows `main`:
+
+```bash
+docker pull ghcr.io/dpinse/github2forgejo:latest
+docker tag ghcr.io/dpinse/github2forgejo:latest github2forgejo
+```
+
+Or build it yourself:
 
 ```bash
 docker build -t github2forgejo .
@@ -237,14 +248,16 @@ instance and its data.
 > and `</dev/null`; otherwise the script waits at any prompt whose variable
 > you left blank in `.env`.
 
-#### Validation Tests (no Docker required)
+#### Offline Tests (no Docker, no credentials)
 
 ```bash
-bats test/validation.bats
+bats test/validation.bats test/schedule.bats test/stubbed.bats
 ```
 
-Input validation, default values, and settings summary output.
-No credentials needed.
+Input validation and the scheduler entrypoint, plus `stubbed.bats`, which runs
+whole migration passes against stub `curl` and `git` binaries: tokens never in
+argv, timeouts, exit codes, prune scoping, health check, repair, renames,
+notifications and `MIGRATE_ITEMS`.
 
 No `bats` or `jq` on your machine? Run the same suite in a container instead:
 
@@ -266,6 +279,12 @@ container. They assume your test account has a mix of repo types:
 - At least one **forked** repo
 - At least one **archived** repo
 
+> [!WARNING]
+> Use a **read-only** GitHub token (Contents and Metadata: read). The push-mirror
+> tests point Forgejo push mirrors at your real GitHub repos, and the health and
+> repair tests rely on GitHub refusing those pushes. With write access, Forgejo
+> would really push, using `git push --mirror`.
+
 ```bash
 GITHUB_USER=youruser GITHUB_TOKEN=ghp_xxx bats test/
 ```
@@ -273,9 +292,9 @@ GITHUB_USER=youruser GITHUB_TOKEN=ghp_xxx bats test/
 Or run individual suites:
 
 ```bash
-bats test/strategy.bats     # clone, mirror pull, mirror push
+bats test/strategy.bats     # clone, mirror pull/push, health check, repair
 bats test/visibility.bats   # public, private, both
-bats test/options.bats      # dry-run, forks, archive, sort, force-sync
+bats test/options.bats      # dry-run, forks, archive, sort, force-sync, items
 ```
 
 Each file spins up its own Forgejo container and tears it down after.
@@ -340,8 +359,11 @@ token**.
    name with a redirect, so nothing needs storing. Only renames within the
    account are followed; a repo transferred to another owner counts as gone.
 4. **Migration**: Migrates each repository to Forgejo using the selected
-   strategy (`mirror` or `clone`). Repos GitHub has disabled (e.g. DMCA
-   takedowns) cannot be cloned and are skipped with a note, not failed.
+   strategy (`mirror` or `clone`), with its GitHub description, plus anything
+   listed in `MIGRATE_ITEMS`. Forgejo drops everything but `wiki` and `lfs` on
+   a pull mirror (a mirror only re-syncs git data), so the script says so.
+   Repos GitHub has disabled (e.g. DMCA takedowns) cannot be cloned and are
+   skipped with a note, not failed.
 5. **Archive Status (Optional)**: If enabled, ensures repositories archived on
    GitHub are also archived (read-only) on Forgejo after migration.
    - **Note**: This currently only applies to the `clone` strategy. Forgejo

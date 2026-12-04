@@ -164,6 +164,14 @@ a pull mirror be archived.
 Caveat: the fixture had no tags, so tag transfer is unobserved, though tags ride
 the same ref fetch as branches.
 
+**Update 2026-12-03:** the description is now always sent, and
+`MIGRATE_ITEMS` opts into the rest. Two facts from Forgejo v15's
+`routers/api/v1/repo/migrate.go` shape it: for a mirror Forgejo forces
+`issues`, `milestones`, `labels`, `comments`, `pull_requests` and `releases` to
+false, so only `wiki` and `lfs` can ride along; and anything fetched through
+GitHub's API needs `service: "github"`, which the payload now sets whenever an
+item is requested. Verified end to end: a clone with issues brings them across.
+
 ## Multi-architecture images
 
 ### One pinned checksum per architecture

@@ -21,6 +21,8 @@
 #   SORT: Sort repositories by "created", "updated", "pushed", or "full_name" (default: "pushed").
 #   SORT_DIRECTION: Sort direction, "asc" or "desc" (default: "desc").
 #   REPAIR_MIRRORS: Repair broken mirrors with the current GITHUB_TOKEN (Yes/No, default: No).
+#   MIGRATE_ITEMS: Optional comma-separated extras: issues, pull_requests, releases, wiki, lfs,
+#                  labels, milestones (never prompted for). Pull mirrors carry only wiki and lfs.
 #   NOTIFY_URL: Optional. Gets a plain-text POST when a pass exits non-zero (never prompted for).
 
 # Define some color codes for output.
@@ -354,6 +356,34 @@ if [ "$MAX_REMOTE_REFS" -gt 0 ] && [ "$git_available" = false ]; then
 	MAX_REMOTE_REFS=0
 fi
 
+# MIGRATE_ITEMS: what to bring across besides git data. Optional, so read from
+# the environment only rather than adding another prompt. Becomes a JSON object
+# merged into every migrate payload.
+migrate_items="{}"
+if [ -n "$MIGRATE_ITEMS" ]; then
+	for item in $(echo "$MIGRATE_ITEMS" | tr '[:upper:],' '[:lower:] '); do
+		case "$item" in
+		issues | pull_requests | releases | wiki | lfs | labels | milestones) ;;
+		*)
+			echo -e "${red}Error: MIGRATE_ITEMS: unknown item '$item'. Use issues, pull_requests, releases, wiki, lfs, labels, milestones.${reset}" >&2
+			exit 1
+			;;
+		esac
+		# Forgejo silently drops everything but wiki and lfs on a pull mirror
+		# (routers/api/v1/repo/migrate.go), so say so rather than pretend.
+		if [[ "$STRATEGY" == "mirror" && "$MIRROR_DIRECTION" == "pull" && "$item" != "wiki" && "$item" != "lfs" ]]; then
+			echo -e "${yellow}Note: MIGRATE_ITEMS: '$item' is ignored for pull mirrors; only wiki and lfs carry over.${reset}"
+			continue
+		fi
+		migrate_items=$(jq -c --arg i "$item" '. + {($i): true}' <<<"$migrate_items")
+	done
+	# Issues, pull requests and the like come from GitHub's API, not git, and
+	# Forgejo only asks that API when told the source is GitHub.
+	if [ "$migrate_items" != "{}" ]; then
+		migrate_items=$(jq -c '. + {service: "github"}' <<<"$migrate_items")
+	fi
+fi
+
 # Get the VISIBILITY setting from the environment or via prompt.
 VISIBILITY=$(or_default "$VISIBILITY" "${yellow}Which repositories to migrate? (private/public/both):${reset}" "both")
 
@@ -392,6 +422,9 @@ echo -e "${green}Migrate archive status is set to: ${MIGRATE_ARCHIVE_STATUS}${re
 echo -e "${green}Migrate forks is set to: ${MIGRATE_FORKS}${reset}"
 echo -e "${green}Visibility is set to: ${VISIBILITY}${reset}"
 echo -e "${green}Max remote refs is set to: ${MAX_REMOTE_REFS}${reset}"
+if [ "$migrate_items" != "{}" ]; then
+	echo -e "${green}Migrate items is set to: $(jq -r 'del(.service) | keys | join(", ")' <<<"$migrate_items")${reset}"
+fi
 echo -e "${green}Dry run is set to: ${DRY_RUN}${reset}"
 echo -e "${green}Repair mirrors is set to: ${REPAIR_MIRRORS}${reset}"
 # The URL itself may carry a secret (an ntfy topic, a ?token=), so never echo it.
@@ -666,7 +699,9 @@ while read -r repo <&3; do
 		--argjson private "$private_flag" \
 		--arg owner "$FORGEJO_USER" \
 		--arg repo "$repo_name" \
-		'{clone_addr: $addr, mirror: $mirror, private: $private, repo_owner: $owner, repo_name: $repo, auth_token: (if env.GITHUB_TOKEN != "" then env.GITHUB_TOKEN else null end)}')
+		--arg desc "$(echo "$repo" | jq -r '.description // ""')" \
+		--argjson items "$migrate_items" \
+		'{clone_addr: $addr, mirror: $mirror, private: $private, repo_owner: $owner, repo_name: $repo, description: $desc, auth_token: (if env.GITHUB_TOKEN != "" then env.GITHUB_TOKEN else null end)} + $items')
 
 	if ! $DRY_RUN; then
 		# Send the POST request to the Forgejo migration endpoint.
@@ -826,10 +861,10 @@ repair_pull_mirror() {
 	gh=$(jq -c --arg n "$name" '.[] | select(.name == $n)' <<<"$all_repos")
 	# A leftover from an earlier failed repair; it is ours and stale.
 	forgejo_delete "repos/$FORGEJO_USER/$tmp" || true
-	payload=$(jq -n --argjson fj "$fj" --argjson gh "$gh" --arg owner "$FORGEJO_USER" --arg tmp "$tmp" '{
+	payload=$(jq -n --argjson fj "$fj" --argjson gh "$gh" --arg owner "$FORGEJO_USER" --arg tmp "$tmp" --argjson items "$migrate_items" '{
 		clone_addr: $gh.html_url, mirror: true, private: $fj.private, repo_owner: $owner,
 		repo_name: $tmp, mirror_interval: $fj.mirror_interval, description: ($fj.description // ""),
-		auth_token: (if env.GITHUB_TOKEN != "" then env.GITHUB_TOKEN else null end)}')
+		auth_token: (if env.GITHUB_TOKEN != "" then env.GITHUB_TOKEN else null end)} + $items')
 	echo -ne "  ${blue}Re-migrating into ${white}$tmp${blue}...${reset}"
 	if ! response=$(forgejo_curl --max-time 0 -H "Content-Type: application/json" --data-binary @- "$FORGEJO_URL/api/v1/repos/migrate" <<<"$payload") ||
 		[ -n "$(jq -r '.message // empty' <<<"$response")" ]; then

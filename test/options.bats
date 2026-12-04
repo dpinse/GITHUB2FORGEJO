@@ -162,3 +162,26 @@ migrated_github_forks() {
 
 	forgejo_repo_exists "not-managed-by-this-tool"
 }
+
+# ---- MIGRATE_ITEMS and description ----
+
+@test "items: a clone brings issues and the description across" {
+	forgejo_cleanup_repos
+	migrate_env
+	export STRATEGY=clone MIGRATE_ITEMS=issues,pull_requests,labels,milestones,releases,wiki
+	run_migration
+	[ "$status" -eq 0 ]
+
+	gh=$(curl -sS --max-time 30 "https://api.github.com/users/$GITHUB_USER/repos?type=owner&per_page=100")
+	# Description: every migrated repo matches GitHub.
+	while IFS=$'\t' read -r name desc; do
+		[ "$(forgejo_repo_field "$name" '.description')" = "$desc" ]
+	done < <(jq -r '.[] | select((.fork or .disabled or .description == null) | not) | [.name, .description] | @tsv' <<<"$gh")
+
+	# Issues: the repo with the most open issues/PRs on GitHub has some on Forgejo.
+	busiest=$(jq -r '[.[] | select((.fork or .disabled) | not)] | max_by(.open_issues_count) | select(.open_issues_count > 0) | .name' <<<"$gh")
+	if [ -n "$busiest" ]; then
+		forgejo_load_env
+		[ "$(_forgejo_api GET "/repos/$FORGEJO_USER/$busiest/issues?state=all&limit=50" | jq 'length')" -gt 0 ]
+	fi
+}

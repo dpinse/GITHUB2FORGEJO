@@ -24,7 +24,6 @@ while [ $# -gt 0 ]; do
 	--data-binary | -d)
 		data=true
 		if [ "$2" = "@-" ]; then body=$(cat); else body=$2; fi
-		printf '%s %s\n' "$url" "$body" | grep -v SENTINEL >>"$STUB_LOG.bodies"
 		shift ;;
 	-X) method="$2"; shift ;;
 	-w) status_only=true; shift ;;
@@ -33,6 +32,8 @@ while [ $# -gt 0 ]; do
 	esac
 	shift
 done
+# Logged after parsing, once the URL is known; secrets redacted, JSON kept valid.
+[ -n "$body" ] && printf '%s %s\n' "$url" "$body" | sed 's/[a-z]*_SENTINEL[A-Za-z_]*/REDACTED/g' >>"$STUB_LOG.bodies"
 if $notify; then
 	printf '%s\n%s\n' "$url" "$body" >>"$STUB_LOG.notify"
 	echo ok
@@ -41,7 +42,7 @@ fi
 case "$method $url" in
 *api.github.com/user/repos*page=1*)
 	[ -n "$STUB_GH_LIST_ERROR" ] && { echo "$STUB_GH_LIST_ERROR"; exit 0; }
-	echo '[{"name":"r1","full_name":"testuser/r1","html_url":"https://github.com/testuser/r1","private":true,"pushed_at":"2020-01-01T00:00:00Z","default_branch":"main","archived":false,"fork":false,"owner":{"login":"testuser"}},{"name":"dmca","full_name":"testuser/dmca","html_url":"https://github.com/testuser/dmca","private":false,"archived":false,"fork":false,"disabled":true,"owner":{"login":"testuser"}}]' ;;
+	echo '[{"name":"r1","full_name":"testuser/r1","html_url":"https://github.com/testuser/r1","private":true,"pushed_at":"2020-01-01T00:00:00Z","default_branch":"main","description":"the r1 repo","archived":false,"fork":false,"owner":{"login":"testuser"}},{"name":"dmca","full_name":"testuser/dmca","html_url":"https://github.com/testuser/dmca","private":false,"archived":false,"fork":false,"disabled":true,"owner":{"login":"testuser"}}]' ;;
 *api.github.com/repos/*/commits/*) echo "${STUB_GH_COMMIT:-{\"sha\":\"aaa\"\}}" ;;
 *api.github.com/repos/*) echo "${STUB_GH_REPO:-{\"id\":1\}}" ;;
 *api.github.com*) echo '[]' ;;
@@ -312,4 +313,42 @@ NOTIFY='https://ntfy.example/SENTINEL_topic'
 	export NOTIFY_URL=$NOTIFY DRY_RUN=Yes STUB_FORGEJO_REPOS=$PULL_R1 STUB_FJ_BRANCH='{"commit":{"id":"old"}}'
 	run bash "$SCRIPT"
 	[ ! -e "$STUB_LOG.notify" ]
+}
+
+# ---- MIGRATE_ITEMS and description ----
+
+# The first migrate request's JSON body.
+migrate_body() { sed -n '/repos\/migrate {/,/^}/p' "$STUB_LOG.bodies" | sed '1s/^[^{]*//' | sed -n '1,/^}/p'; }
+
+@test "items: the GitHub description is always copied" {
+	run bash "$SCRIPT"
+	migrate_body | grep -q '"description": *"the r1 repo"'
+}
+
+@test "items: nothing extra and no service by default" {
+	run bash "$SCRIPT"
+	! migrate_body | grep -q '"service"\|"issues"'
+}
+
+@test "items: requested items are sent, with service github, for a clone" {
+	export STRATEGY=clone MIGRATE_ITEMS='Issues, releases,wiki'
+	run bash "$SCRIPT"
+	[ "$status" -eq 0 ]
+	body=$(migrate_body)
+	jq -e '.issues and .releases and .wiki and .service == "github" and (.pull_requests | not)' <<<"$body"
+}
+
+@test "items: a pull mirror keeps only wiki and lfs, and says so" {
+	export STRATEGY=mirror MIRROR_DIRECTION=pull MIGRATE_ITEMS=issues,wiki
+	run bash "$SCRIPT"
+	[[ "$output" == *"'issues' is ignored for pull mirrors"* ]]
+	jq -e '.wiki and (.issues | not)' <<<"$(migrate_body)"
+}
+
+@test "items: an unknown item is rejected before anything runs" {
+	export MIGRATE_ITEMS=issues,stars
+	run bash "$SCRIPT"
+	[ "$status" -eq 1 ]
+	[[ "$output" == *"unknown item 'stars'"* ]]
+	! grep -q 'repos/migrate' "$STUB_LOG"
 }

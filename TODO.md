@@ -39,12 +39,12 @@ repo the token could see, first page only), and made it skip GitHub-disabled rep
 
 Fires on any non-zero exit, including early ones. Plain text suits ntfy; Gotify, Slack and Discord need a relay.
 
-## 10. Migrate more than git data
+## 10. ~~Migrate more than git data~~ (done 2026-12-03)
 
-`MIGRATE_ITEMS`, a comma-separated list that defaults to empty: `issues`, `pull_requests`, `releases`, `wiki`,
-`lfs`, `labels`, `milestones`. Items Forgejo can't carry on a mirror are skipped with
-a warning (check against the Forgejo source which ones those are). Always copy the GitHub `description`.
+Forgejo v15 drops issues, pull_requests, labels, milestones and releases on mirrors; wiki and lfs survive. Extras need `service: "github"`.
 
-## 11. Publish the image
+## 11. ~~Publish the image~~ (done 2026-12-03, pending the first push)
 
-`ghcr.io/dpinse/github2forgejo`, built for amd64 and arm64. Publish `edge` on every push to `main`. On `vX.Y.Z` tags, publish `X.Y.Z` and `latest`.
+A `publish` job in `ci.yml`, gated on every other job. It has not run yet; it
+will on the first push to `main`. The GitHub package may need its visibility
+set to public once, under the package's settings.
