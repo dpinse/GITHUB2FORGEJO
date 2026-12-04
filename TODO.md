@@ -22,19 +22,7 @@ needs QEMU. That happens on the first push.
 
 ## 3. ~~Push mirrors duplicate on every re-run~~ (done 2026-12-03)
 
-## 4. Per-call curl timeouts, and keep tokens out of `ps`
-
-`safe_curl` passes `Authorization:` headers, and the migrate payload's
-`auth_token`, on curl's command line. Any local user can read them with `ps`;
-this was observed during the E2E run on 2026-12-03. Feed both through stdin
-(`-H @-`, `-d @-`) or a curl `--config` read from stdin instead.
-
-
-`--connect-timeout 30` covers a stalled connection, but not a server that
-accepts the connection and then goes silent. A global `--max-time` would
-kill legitimate migrations: `POST /repos/migrate` stays idle while Forgejo
-clones server-side, for up to the 1800s `MIGRATE` timeout. So give GitHub API
-reads short timeouts at each call site, and give the migrate request none. `safe_curl` already passes its extra arguments through to curl.
+## 4. ~~Per-call curl timeouts, and keep tokens out of `ps`~~ (done 2026-12-03)
 
 ## 5. Exit code reflects the whole pass
 

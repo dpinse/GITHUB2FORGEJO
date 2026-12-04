@@ -41,7 +41,7 @@ RUN find /work -type f \( -name '*.sh' -o -name '*.bats' -o -name '*.bash' \) \
 	-exec sed -i 's/\r$//' {} +
 
 ENTRYPOINT ["bats"]
-CMD ["test/validation.bats", "test/schedule.bats"]
+CMD ["test/validation.bats", "test/schedule.bats", "test/stubbed.bats"]
 
 # ---------------------------------------------------------------------------
 # Runtime (default build target)

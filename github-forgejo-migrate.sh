@@ -50,11 +50,9 @@ safe_curl() {
 	local response
 	local curl_exit_code
 
-	# --connect-timeout, deliberately not --max-time: this same helper issues
-	# the migration POST, which can legitimately run for many minutes on a
-	# large repo, so capping total transfer would break real migrations. A
-	# stalled *connection* has no such excuse, and without this a network
-	# hiccup hangs the caller forever -- it hangs test/validation.bats.
+	# Total-time caps are per call (github_curl, forgejo_curl): the migrate
+	# POST legitimately runs for many minutes. A stalled *connection* never
+	# has an excuse, so that cap lives here.
 	response=$(curl -sS --connect-timeout 30 "$@")
 	curl_exit_code=$?
 
@@ -67,6 +65,23 @@ safe_curl() {
 	fi
 
 	echo "$response"
+}
+
+# Tokens reach curl through a file descriptor, never argv: argv is readable by
+# every local user via ps. Request bodies carrying tokens go in on stdin
+# (--data-binary @-) for the same reason.
+github_curl() {
+	if [ -n "$GITHUB_TOKEN" ]; then
+		safe_curl --max-time 60 -H @<(printf 'Authorization: token %s\n' "$GITHUB_TOKEN") "$@"
+	else
+		safe_curl --max-time 60 "$@"
+	fi
+}
+
+# Capped at 120s; pass --max-time 0 to lift the cap. The migrate POST needs
+# that: it stays silent while Forgejo clones, for up to [git.timeout] MIGRATE.
+forgejo_curl() {
+	safe_curl --max-time 120 -H @<(printf 'Authorization: token %s\n' "$FORGEJO_TOKEN") "$@"
 }
 
 command_exists bash
@@ -155,13 +170,8 @@ fi
 # Auto-detect GITHUB_IS_ORG if not provided
 if [ -z "$GITHUB_IS_ORG" ]; then
 	echo -ne "${cyan}Checking account type for $GITHUB_USER...${reset}"
-	# Use token if available to avoid rate limits
-	curl_args=()
-	if [ -n "$GITHUB_TOKEN" ]; then
-		curl_args+=(-H "Authorization: token $GITHUB_TOKEN")
-	fi
-
-	api_response=$(safe_curl "${curl_args[@]}" "https://api.github.com/users/$GITHUB_USER") || {
+	# github_curl sends the token if available, which avoids rate limits.
+	api_response=$(github_curl "https://api.github.com/users/$GITHUB_USER") || {
 		echo -e " ${red}Failed to reach GitHub API. Check network connectivity.${reset}" >&2
 		exit 1
 	}
@@ -186,6 +196,8 @@ else
 fi
 
 GITHUB_TOKEN=$(or_default "$GITHUB_TOKEN" "${red}GitHub access token (optional, only used for private repositories):${reset}" "" "yes")
+# Exported so jq can read it as env.GITHUB_TOKEN instead of taking it in argv.
+export GITHUB_TOKEN
 FORGEJO_URL=$(or_default "$FORGEJO_URL" "${green}Forgejo instance URL (with https://):${reset}" "")
 # Remove any trailing slash.
 FORGEJO_URL="${FORGEJO_URL%/}"
@@ -364,11 +376,9 @@ page=1
 
 # Determine API endpoint and headers once
 repo_base_url="https://api.github.com/users/$GITHUB_USER/repos"
-curl_opts=()
 
 # Use authenticated user endpoint if token exists (and not overridden by Org)
 if [ -n "$GITHUB_TOKEN" ]; then
-	curl_opts+=(-H "Authorization: token $GITHUB_TOKEN")
 	repo_base_url="https://api.github.com/user/repos"
 fi
 
@@ -387,7 +397,7 @@ elif [[ "$VISIBILITY" == "private" ]]; then
 fi
 
 while true; do
-	response=$(safe_curl "${curl_opts[@]}" "${repo_base_url}?per_page=100&page=${page}${visibility_param}&sort=${SORT}&direction=${SORT_DIRECTION}") || {
+	response=$(github_curl "${repo_base_url}?per_page=100&page=${page}${visibility_param}&sort=${SORT}&direction=${SORT_DIRECTION}") || {
 		echo -e "${red}Failed to fetch GitHub repositories. Check network connectivity.${reset}" >&2
 		exit 1
 	}
@@ -431,7 +441,7 @@ if $FORCE_SYNC; then
 	github_repo_names=$(echo "$all_repos" | jq -r '.[].name')
 
 	# Fetch Forgejo repos.
-	forgejo_response=$(safe_curl -H "Authorization: token $FORGEJO_TOKEN" "$FORGEJO_URL/api/v1/user/repos") || {
+	forgejo_response=$(forgejo_curl "$FORGEJO_URL/api/v1/user/repos") || {
 		echo -e "${red}Failed to fetch Forgejo repositories. Check FORGEJO_URL and network connectivity.${reset}" >&2
 		exit 1
 	}
@@ -453,10 +463,8 @@ if $FORCE_SYNC; then
 			if ! echo "$github_repo_names" | grep -Fxq "$repo_name"; then
 				if ! $DRY_RUN; then
 					echo -ne "${red}Deleting ${yellow}$FORGEJO_URL/$full_name${red} because the mirror source doesn't exist on GitHub anymore...${reset}"
-					delete_response=$(curl -sS -w "%{http_code}" -o /dev/null -X DELETE -H "Authorization: token $FORGEJO_TOKEN" "$FORGEJO_URL/api/v1/repos/$full_name")
-					delete_exit_code=$?
-					if [ $delete_exit_code -ne 0 ]; then
-						echo -e " ${red}Failed (network error, curl exit code $delete_exit_code).${reset}"
+					if ! delete_response=$(forgejo_curl -w "%{http_code}" -o /dev/null -X DELETE "$FORGEJO_URL/api/v1/repos/$full_name"); then
+						echo -e " ${red}Failed (network error).${reset}"
 					elif [ "$delete_response" -ge 200 ] && [ "$delete_response" -lt 300 ]; then
 						echo -e " ${green}Success!${reset}"
 					else
@@ -502,15 +510,20 @@ echo "$all_repos" | jq -c '.[]' | while read -r repo; do
 	# separates that case from a legitimately large repo, which has many objects
 	# but few refs. Fails open: if the count can't be taken, migrate anyway.
 	if [ "$MAX_REMOTE_REFS" -gt 0 ]; then
-		# Authenticate when possible: private repos need it, and it avoids rate limits.
-		ls_remote_url="$html_url"
+		# Authenticate when possible: private repos need it, and it avoids rate
+		# limits. The header goes in through the environment, not the URL, so
+		# the token stays out of argv. An empty key count sends no header.
+		git_auth_count=0 git_auth_header=""
 		if [ -n "$GITHUB_TOKEN" ]; then
-			ls_remote_url="https://x-access-token:${GITHUB_TOKEN}@github.com/${full_name}"
+			git_auth_count=1
+			git_auth_header="Authorization: Basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\n')"
 		fi
 		# GIT_TERMINAL_PROMPT=0 and an empty credential helper keep git from
-		# blocking on an interactive password prompt.
-		ref_count=$(GIT_TERMINAL_PROMPT=0 git -c credential.helper= \
-			ls-remote --refs "$ls_remote_url" 2>/dev/null | wc -l | tr -d '[:space:]')
+		# blocking on an interactive password prompt; timeout bounds a stall.
+		ref_count=$(GIT_CONFIG_COUNT=$git_auth_count GIT_CONFIG_KEY_0=http.extraHeader \
+			GIT_CONFIG_VALUE_0="$git_auth_header" GIT_TERMINAL_PROMPT=0 \
+			timeout 120 git -c credential.helper= ls-remote --refs "$html_url" 2>/dev/null |
+			wc -l | tr -d '[:space:]')
 		if [ -n "$ref_count" ] && [ "$ref_count" -gt "$MAX_REMOTE_REFS" ]; then
 			echo -e "${yellow}Skipping ${white}$repo_name${yellow}: advertises ${ref_count} refs, over MAX_REMOTE_REFS=${MAX_REMOTE_REFS}.${reset}"
 			continue
@@ -556,12 +569,11 @@ echo "$all_repos" | jq -c '.[]' | while read -r repo; do
 		--argjson private "$private_flag" \
 		--arg owner "$FORGEJO_USER" \
 		--arg repo "$repo_name" \
-		--arg auth_token "$GITHUB_TOKEN" \
-		'{clone_addr: $addr, mirror: $mirror, private: $private, repo_owner: $owner, repo_name: $repo, auth_token: (if $auth_token != "" then $auth_token else null end)}')
+		'{clone_addr: $addr, mirror: $mirror, private: $private, repo_owner: $owner, repo_name: $repo, auth_token: (if env.GITHUB_TOKEN != "" then env.GITHUB_TOKEN else null end)}')
 
 	if ! $DRY_RUN; then
 		# Send the POST request to the Forgejo migration endpoint.
-		response=$(safe_curl -H "Content-Type: application/json" -H "Authorization: token $FORGEJO_TOKEN" -d "$payload" "$FORGEJO_URL/api/v1/repos/migrate") || {
+		response=$(forgejo_curl --max-time 0 -H "Content-Type: application/json" --data-binary @- "$FORGEJO_URL/api/v1/repos/migrate" <<<"$payload") || {
 			echo -e " ${red}Migration request failed.${reset}"
 			continue
 		}
@@ -591,7 +603,7 @@ echo "$all_repos" | jq -c '.[]' | while read -r repo; do
 			if ! $DRY_RUN; then
 				echo -ne "  ${yellow}Archiving repository on Forgejo...${reset}"
 				patch_payload='{"archived": true}'
-				if ! patch_response=$(safe_curl -X PATCH -H "Content-Type: application/json" -H "Authorization: token $FORGEJO_TOKEN" -d "$patch_payload" "$FORGEJO_URL/api/v1/repos/$FORGEJO_USER/$repo_name"); then
+				if ! patch_response=$(forgejo_curl -X PATCH -H "Content-Type: application/json" -d "$patch_payload" "$FORGEJO_URL/api/v1/repos/$FORGEJO_USER/$repo_name"); then
 					echo -e " ${red}Archive request failed.${reset}"
 				else
 					patch_error=$(echo "$patch_response" | jq -r '.message // empty')
@@ -615,7 +627,7 @@ echo "$all_repos" | jq -c '.[]' | while read -r repo; do
 			# Forgejo does not deduplicate push mirrors, and "already exists" above
 			# sets success=true, so without this every re-run adds another one.
 			# If listing fails, skip: a missed mirror is added next run, a duplicate is not removed.
-			if ! existing_mirrors=$(safe_curl -H "Authorization: token $FORGEJO_TOKEN" \
+			if ! existing_mirrors=$(forgejo_curl \
 				"$FORGEJO_URL/api/v1/repos/$FORGEJO_USER/$repo_name/push_mirrors") ||
 				! echo "$existing_mirrors" | jq -e 'type == "array"' >/dev/null; then
 				echo -e " ${red}Could not list existing push mirrors; skipping to avoid a duplicate.${reset}"
@@ -631,12 +643,11 @@ echo "$all_repos" | jq -c '.[]' | while read -r repo; do
 			push_mirror_payload=$(jq -n \
 				--arg remote_address "$github_repo_url" \
 				--arg remote_username "$GITHUB_USER" \
-				--arg remote_password "$GITHUB_TOKEN" \
 				--arg interval "$PUSH_MIRROR_INTERVAL" \
 				--argjson sync_on_commit "$PUSH_MIRROR_SYNC_ON_COMMIT" \
-				'{remote_address: $remote_address, remote_username: $remote_username, remote_password: $remote_password, interval: $interval, sync_on_commit: $sync_on_commit}')
+				'{remote_address: $remote_address, remote_username: $remote_username, remote_password: env.GITHUB_TOKEN, interval: $interval, sync_on_commit: $sync_on_commit}')
 
-			push_mirror_response=$(safe_curl -H "Content-Type: application/json" -H "Authorization: token $FORGEJO_TOKEN" -d "$push_mirror_payload" "$FORGEJO_URL/api/v1/repos/$FORGEJO_USER/$repo_name/push_mirrors") || {
+			push_mirror_response=$(forgejo_curl -H "Content-Type: application/json" --data-binary @- "$FORGEJO_URL/api/v1/repos/$FORGEJO_USER/$repo_name/push_mirrors" <<<"$push_mirror_payload") || {
 				echo -e " ${red}Push mirror request failed.${reset}"
 				continue
 			}

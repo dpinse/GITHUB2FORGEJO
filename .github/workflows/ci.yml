@@ -44,8 +44,8 @@ jobs:
 
       # No credentials and no Docker needed: these cover input validation,
       # defaults, the settings summary, and the scheduler entrypoint.
-      - name: bats validation + schedule suites
-        run: bats test/validation.bats test/schedule.bats
+      - name: bats validation + schedule + stubbed suites
+        run: bats test/validation.bats test/schedule.bats test/stubbed.bats
 
   docker:
     name: image build + smoke test
