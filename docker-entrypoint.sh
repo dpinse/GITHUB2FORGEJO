@@ -20,6 +20,14 @@ set -o pipefail
 
 MIGRATE_BIN="${MIGRATE_BIN:-/usr/local/bin/github-forgejo-migrate}"
 
+# The compose schedule service sets REQUIRE_CRON_SCHEDULE. Without a schedule it
+# would run one pass, exit, and be restarted by its restart policy -- a pass in
+# a tight loop. Refuse before any API call instead.
+if [ -z "${CRON_SCHEDULE:-}" ] && [ -n "${REQUIRE_CRON_SCHEDULE:-}" ]; then
+	printf '[entrypoint] ERROR: this service needs CRON_SCHEDULE (e.g. @daily) in .env. For a single run use: docker compose run --rm migrate\n' >&2
+	exit 1
+fi
+
 # One-shot mode. Deliberately the first thing that happens: no validation, no
 # logging, nothing that could make the default path behave differently.
 if [ -z "${CRON_SCHEDULE:-}" ]; then

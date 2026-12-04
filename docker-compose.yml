@@ -11,6 +11,8 @@
 services:
   migrate:
     build: .
+    # Not started by a plain `docker compose up`; run or up it by name.
+    profiles: [manual]
     image: github2forgejo:local
     # Keep stdin/tty attached so the script can prompt for anything .env leaves blank.
     stdin_open: true
@@ -47,6 +49,9 @@ services:
     env_file:
       - path: .env
         required: false
+    # Refuse to start without CRON_SCHEDULE rather than loop (see the entrypoint).
+    environment:
+      - REQUIRE_CRON_SCHEDULE=1
 
   # Runs the credential-free suite without bats or jq installed on the host:
   #   docker compose run --rm --build test
@@ -56,6 +61,8 @@ services:
   # The E2E suites are deliberately not run here — their helper drives `docker`
   # and reaches Forgejo on a published host port. Run those from the host.
   test:
+    # Not started by a plain `docker compose up`; run or up it by name.
+    profiles: [manual]
     build:
       context: .
       target: test
@@ -64,6 +71,8 @@ services:
   # (credentials were not persisted on mirror creation before then).
   forgejo:
     image: codeberg.org/forgejo/forgejo:15
+    # Not started by a plain `docker compose up`; run or up it by name.
+    profiles: [manual]
     environment:
       - USER_UID=1000
       - USER_GID=1000

@@ -112,6 +112,14 @@ setup() {
 	[[ "$output" != *"migration run started"* ]]
 }
 
+@test "entrypoint: the schedule service refuses an empty CRON_SCHEDULE instead of looping" {
+	export REQUIRE_CRON_SCHEDULE=1 CRON_SCHEDULE=
+	run bash "$ENTRYPOINT"
+	[ "$status" -ne 0 ]
+	[[ "$output" == *"needs CRON_SCHEDULE"* ]]
+	[[ "$output" != *"MIGRATE_RAN"* ]]
+}
+
 @test "entrypoint: empty CRON_SCHEDULE runs the migration script once" {
 	export CRON_SCHEDULE=""
 	run bash "$ENTRYPOINT"

@@ -352,3 +352,10 @@ migrate_body() { sed -n '/repos\/migrate {/,/^}/p' "$STUB_LOG.bodies" | sed '1s/
 	[[ "$output" == *"unknown item 'stars'"* ]]
 	! grep -q 'repos/migrate' "$STUB_LOG"
 }
+
+@test "listing: Forgejo's reason is shown when it refuses to list repos" {
+	export STUB_FORGEJO_REPOS='{"message":"token does not have at least one of required scope(s): [read:user]"}'
+	run bash "$SCRIPT"
+	[ "$status" -eq 1 ]
+	[[ "$output" == *"Forgejo refused to list repositories: token does not have"*"[read:user]"* ]]
+}

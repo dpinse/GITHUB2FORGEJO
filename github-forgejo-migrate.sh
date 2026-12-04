@@ -129,7 +129,11 @@ forgejo_managed_repos() {
 	# MAX_RESPONSE_ITEMS may be smaller than the limit asked for.
 	for ((page = 1; page <= 1000; page++)); do
 		batch=$(forgejo_curl "$FORGEJO_URL/api/v1/user/repos?limit=50&page=$page") || return 1
-		jq -e 'type == "array"' >/dev/null <<<"$batch" || return 1
+		if ! jq -e 'type == "array"' >/dev/null <<<"$batch"; then
+			# e.g. a token without the read:user scope /user/repos requires.
+			echo -e "${red}Forgejo refused to list repositories: $(jq -r '.message // .' <<<"$batch" 2>/dev/null || echo "$batch")${reset}" >&2
+			return 1
+		fi
 		[ "$(jq length <<<"$batch")" -eq 0 ] && break
 		all=$(jq -s add <<<"$all $batch")
 	done

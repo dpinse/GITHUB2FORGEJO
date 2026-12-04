@@ -343,8 +343,12 @@ token**.
 2. Click your profile at the top right
 3. Click `Settings`
 4. Click `Applications` on the left
-5. Generate a token 5a. Expand the select permissions 5b. Set `repository` to
-   `Read and Write`
+5. Generate a token. Expand the permissions and set:
+   - `repository`: **Read and Write**
+   - `user`: **Read**. Listing your repos (`/api/v1/user/repos`) needs it;
+     without it the health check, repair, renames and prune all fail with
+     `token does not have at least one of required scope(s): [read:user]`.
+   - `organization`: **Read** too, if `FORGEJO_USER` is an organization.
 6. Either enter when prompted or save to FORGEJO_TOKEN w/
    `export FORGEJO_TOKEN=<Your token here>`
 
