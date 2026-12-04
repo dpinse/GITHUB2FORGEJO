@@ -35,10 +35,9 @@ repo the token could see, first page only), and made it skip GitHub-disabled rep
 
 ## 8. ~~Follow GitHub renames~~ (done 2026-12-03)
 
-## 9. Notifications
+## 9. ~~Notifications~~ (done 2026-12-03)
 
-`NOTIFY_URL` gets a plain-text POST when a pass exits non-zero or finds broken
-mirrors, and nothing on a clean pass. This works with ntfy and Gotify; Discord and Slack need a small adapter.
+Fires on any non-zero exit, including early ones. Plain text suits ntfy; Gotify, Slack and Discord need a relay.
 
 ## 10. Migrate more than git data
 

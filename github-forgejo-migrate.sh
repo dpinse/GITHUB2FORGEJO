@@ -20,6 +20,8 @@
 #                    Requires git; the check disables itself if git is missing.
 #   SORT: Sort repositories by "created", "updated", "pushed", or "full_name" (default: "pushed").
 #   SORT_DIRECTION: Sort direction, "asc" or "desc" (default: "desc").
+#   REPAIR_MIRRORS: Repair broken mirrors with the current GITHUB_TOKEN (Yes/No, default: No).
+#   NOTIFY_URL: Optional. Gets a plain-text POST when a pass exits non-zero (never prompted for).
 
 # Define some color codes for output.
 red=$(tput setaf 1)
@@ -392,6 +394,10 @@ echo -e "${green}Visibility is set to: ${VISIBILITY}${reset}"
 echo -e "${green}Max remote refs is set to: ${MAX_REMOTE_REFS}${reset}"
 echo -e "${green}Dry run is set to: ${DRY_RUN}${reset}"
 echo -e "${green}Repair mirrors is set to: ${REPAIR_MIRRORS}${reset}"
+# The URL itself may carry a secret (an ntfy topic, a ?token=), so never echo it.
+if [ -n "$NOTIFY_URL" ]; then
+	echo -e "${green}Notifications are set to: on${reset}"
+fi
 if [[ "$STRATEGY" == "mirror" ]]; then
 	echo -e "${green}Mirror direction is set to: ${MIRROR_DIRECTION}${reset}"
 	if [[ "$MIRROR_DIRECTION" == "push" ]]; then
@@ -423,6 +429,24 @@ if [[ "$SORT_DIRECTION" != "asc" && "$SORT_DIRECTION" != "desc" ]]; then
 fi
 
 echo -e "${green}Sort is set to: ${SORT} (${SORT_DIRECTION})${reset}"
+
+# Notify on any non-zero exit from here on -- early ones too, such as GitHub
+# rejecting the token, which is the alert that matters most. Never in a dry run.
+# notify_detail is filled in by the report; an early exit leaves it empty.
+notify_detail=""
+notify_on_failure() {
+	local status=$?
+	if [ "$status" -eq 0 ] || [ -z "$NOTIFY_URL" ] || $DRY_RUN; then
+		return
+	fi
+	# The URL reaches curl through a config file descriptor, never argv.
+	if ! safe_curl --max-time 30 -K <(printf 'url = "%s"\n' "$NOTIFY_URL") -H "Title: GitHub2Forgejo pass failed" \
+		--data-binary @- >/dev/null <<<"GitHub2Forgejo: the pass for github.com/$GITHUB_USER -> $FORGEJO_URL exited $status.
+${notify_detail:-It stopped early; see the log.}"; then
+		echo -e "${yellow}Could not send the notification to NOTIFY_URL.${reset}" >&2
+	fi
+}
+trap notify_on_failure EXIT
 
 if $DRY_RUN; then
 	echo -e "${cyan}=== DRY RUN MODE ===${reset}"
@@ -910,6 +934,11 @@ if [ "${#broken_repo[@]}" -gt 0 ]; then
 fi
 if [ "$failures" -gt 0 ] || [ "${#broken_repo[@]}" -gt 0 ]; then
 	echo -e "${red}Pass finished with $failures failure(s) and ${#broken_repo[@]} broken mirror(s).${reset}"
+	notify_detail="$failures failure(s), ${#broken_repo[@]} broken mirror(s)."
+	for i in "${!broken_repo[@]}"; do
+		notify_detail+=$'\n'"- ${broken_repo[$i]}: ${broken_reason[$i]}"
+	done
+	[ "$failures" -eq 0 ] || notify_detail+=$'\n'"Failures are listed in the log."
 	exit 1
 fi
 echo -e "${green}Pass finished with no failures.${reset}"

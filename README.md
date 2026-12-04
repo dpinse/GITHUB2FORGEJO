@@ -76,6 +76,7 @@ variables:
 | `SORT_DIRECTION`         | Sort direction: `asc` or `desc` (default: `desc`)                                 |
 | `DRY_RUN`                | Set to `Yes` to preview actions without executing (dry run mode, default: `No`)   |
 | `REPAIR_MIRRORS`         | Set to `Yes` to repair broken mirrors with the current `GITHUB_TOKEN` (default: `No`). See below |
+| `NOTIFY_URL`             | Optional. Gets a plain-text POST when a pass exits non-zero (works with ntfy). Never prompted for |
 | `MAX_REMOTE_REFS`        | Skip repos advertising more refs than this (default: `10000`, `0` disables)       |
 | `CRON_SCHEDULE`          | Cron expression for scheduled runs. Blank (default) = run once and exit           |
 | `TZ`                     | IANA timezone for `CRON_SCHEDULE`, e.g. `America/Toronto` (default: `UTC`)        |
@@ -373,6 +374,13 @@ token**.
    empty GitHub listing skips pruning entirely.
 9. **Exit code**: non-zero if anything in the pass failed or any mirror is
    still broken.
+10. **Notification (Optional, `NOTIFY_URL`)**: On any non-zero exit, including
+    an early stop such as GitHub rejecting the token, `NOTIFY_URL` gets a
+    plain-text POST naming the broken mirrors. Nothing is sent for a clean
+    pass or a dry run. The body is raw text, which ntfy accepts directly;
+    Gotify, Slack and Discord need a relay that wraps it in their JSON. The URL
+    is never logged and never appears in a process's arguments, since it often
+    holds a secret topic or token.
 
 ## FAQ
 

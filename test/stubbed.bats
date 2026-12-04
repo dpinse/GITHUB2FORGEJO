@@ -17,7 +17,7 @@ setup() {
 	cat >"$STUB_DIR/curl" <<'STUB'
 #!/bin/bash
 printf '%s\n' "$*" >>"$STUB_LOG"
-data=false url="" method=GET body="" status_only=false
+data=false url="" method=GET body="" status_only=false notify=false
 while [ $# -gt 0 ]; do
 	case "$1" in
 	-H) [[ "$2" == @* ]] && cat "${2#@}" >>"$STUB_HEADERS"; shift ;;
@@ -28,12 +28,19 @@ while [ $# -gt 0 ]; do
 		shift ;;
 	-X) method="$2"; shift ;;
 	-w) status_only=true; shift ;;
+	-K) url=$(sed -n 's/^url = "\(.*\)"$/\1/p' "$2"); notify=true; shift ;;
 	http*) url="$1" ;;
 	esac
 	shift
 done
+if $notify; then
+	printf '%s\n%s\n' "$url" "$body" >>"$STUB_LOG.notify"
+	echo ok
+	exit 0
+fi
 case "$method $url" in
 *api.github.com/user/repos*page=1*)
+	[ -n "$STUB_GH_LIST_ERROR" ] && { echo "$STUB_GH_LIST_ERROR"; exit 0; }
 	echo '[{"name":"r1","full_name":"testuser/r1","html_url":"https://github.com/testuser/r1","private":true,"pushed_at":"2020-01-01T00:00:00Z","default_branch":"main","archived":false,"fork":false,"owner":{"login":"testuser"}},{"name":"dmca","full_name":"testuser/dmca","html_url":"https://github.com/testuser/dmca","private":false,"archived":false,"fork":false,"disabled":true,"owner":{"login":"testuser"}}]' ;;
 *api.github.com/repos/*/commits/*) echo "${STUB_GH_COMMIT:-{\"sha\":\"aaa\"\}}" ;;
 *api.github.com/repos/*) echo "${STUB_GH_REPO:-{\"id\":1\}}" ;;
@@ -271,4 +278,38 @@ OLD_NAME_MIRROR='[{"name":"old-name","full_name":"testuser/old-name","owner":{"l
 	run bash "$SCRIPT"
 	[[ "$output" == *"[DRY RUN] Would rename testuser/old-name to r1"* ]]
 	! grep -q -- '-X PATCH' "$STUB_LOG"
+}
+
+# ---- NOTIFY_URL ----
+
+NOTIFY='https://ntfy.example/SENTINEL_topic'
+
+@test "notify: a clean pass sends nothing" {
+	export NOTIFY_URL=$NOTIFY
+	run bash "$SCRIPT"
+	[ "$status" -eq 0 ]
+	[ ! -e "$STUB_LOG.notify" ]
+}
+
+@test "notify: broken mirrors are sent, by name, to NOTIFY_URL" {
+	export NOTIFY_URL=$NOTIFY STUB_FORGEJO_REPOS=$PULL_R1 STUB_FJ_BRANCH='{"commit":{"id":"old"}}'
+	run bash "$SCRIPT"
+	[ "$status" -eq 1 ]
+	head -1 "$STUB_LOG.notify" | grep -qx "$NOTIFY"
+	grep -q '1 broken mirror' "$STUB_LOG.notify"
+	grep -q 'testuser/r1: pull mirror' "$STUB_LOG.notify"
+	! grep -q SENTINEL "$STUB_LOG" # the URL never reaches argv
+}
+
+@test "notify: an early exit (GitHub rejects the token) is sent too" {
+	export NOTIFY_URL=$NOTIFY STUB_GH_LIST_ERROR='{"message":"Bad credentials"}'
+	run bash "$SCRIPT"
+	[ "$status" -eq 1 ]
+	grep -q 'stopped early' "$STUB_LOG.notify"
+}
+
+@test "notify: never in a dry run" {
+	export NOTIFY_URL=$NOTIFY DRY_RUN=Yes STUB_FORGEJO_REPOS=$PULL_R1 STUB_FJ_BRANCH='{"commit":{"id":"old"}}'
+	run bash "$SCRIPT"
+	[ ! -e "$STUB_LOG.notify" ]
 }
