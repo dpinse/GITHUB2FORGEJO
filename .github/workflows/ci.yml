@@ -41,7 +41,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install bats
-        run: npm install -g bats
+        run: sudo npm install -g bats
 
       # No credentials and no Docker needed: these cover input validation,
       # defaults, the settings summary, and the scheduler entrypoint.

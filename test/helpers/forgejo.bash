@@ -199,5 +199,6 @@ forgejo_cleanup_repos() {
 # redacted: bats shows a failing test's stdout, but never `run`'s captured output.
 run_migration() {
 	run bash "$BATS_TEST_DIRNAME/../github-forgejo-migrate.sh"
+	# shellcheck disable=SC2154 # $output is set by bats' run
 	sed -E 's/(github_pat_|ghp_)[A-Za-z0-9_]+/[REDACTED]/g' <<<"$output"
 }
