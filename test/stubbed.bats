@@ -29,13 +29,15 @@ while [ $# -gt 0 ]; do
 done
 case "$method $url" in
 *api.github.com/user/repos*page=1*)
-	echo '[{"name":"r1","full_name":"testuser/r1","html_url":"https://github.com/testuser/r1","private":true,"archived":false,"fork":false,"owner":{"login":"testuser"}},{"name":"dmca","full_name":"testuser/dmca","html_url":"https://github.com/testuser/dmca","private":false,"archived":false,"fork":false,"disabled":true,"owner":{"login":"testuser"}}]' ;;
+	echo '[{"name":"r1","full_name":"testuser/r1","html_url":"https://github.com/testuser/r1","private":true,"pushed_at":"2020-01-01T00:00:00Z","default_branch":"main","archived":false,"fork":false,"owner":{"login":"testuser"}},{"name":"dmca","full_name":"testuser/dmca","html_url":"https://github.com/testuser/dmca","private":false,"archived":false,"fork":false,"disabled":true,"owner":{"login":"testuser"}}]' ;;
+*api.github.com/repos/*/commits/*) echo "${STUB_GH_COMMIT:-{\"sha\":\"aaa\"\}}" ;;
 *api.github.com*) echo '[]' ;;
 DELETE*) echo 204 ;;
 */user/repos*page=1) echo "${STUB_FORGEJO_REPOS:-[]}" ;;
 */user/repos*) echo '[]' ;;
 */repos/migrate) echo "${STUB_MIGRATE_RESPONSE:-{\}}" ;;
-*/push_mirrors) $data && echo '{}' || echo '[]' ;;
+*/branches/*) echo "${STUB_FJ_BRANCH:-{\"commit\":{\"id\":\"aaa\"\}\}}" ;;
+*/push_mirrors) $data && echo '{}' || echo "${STUB_PUSH_MIRRORS:-[]}" ;;
 *) echo '{}' ;;
 esac
 STUB
@@ -115,4 +117,39 @@ STUB
 	[[ "$output" == *"dmca"*"disabled by GitHub"* ]]
 	! grep -q 'clone_addr.*dmca' "$STUB_LOG"
 	! grep -q -- '-X DELETE' "$STUB_LOG"
+}
+
+# A managed pull mirror of r1 that last synced long ago (interval 8h, GitHub
+# pushed in 2020) -- old enough to judge.
+PULL_R1='[{"name":"r1","full_name":"testuser/r1","owner":{"login":"testuser"},"mirror":true,"private":true,"mirror_interval":"8h0m0s","original_url":"https://github.com/testuser/r1"}]'
+
+@test "health: an in-sync pull mirror is healthy" {
+	export STUB_FORGEJO_REPOS=$PULL_R1
+	run bash "$SCRIPT"
+	[ "$status" -eq 0 ]
+	[[ "$output" != *"Broken mirrors"* ]]
+	grep -q '/branches/main' "$STUB_LOG" # the comparison really ran
+}
+
+@test "health: a pull mirror behind GitHub is broken and fails the pass" {
+	export STUB_FORGEJO_REPOS=$PULL_R1 STUB_FJ_BRANCH='{"commit":{"id":"old"}}'
+	run bash "$SCRIPT"
+	[ "$status" -eq 1 ]
+	[[ "$output" == *"Broken mirrors (1)"* ]]
+	[[ "$output" == *"testuser/r1"*"behind GitHub"* ]]
+}
+
+@test "health: a recently pushed repo is not judged yet" {
+	export STUB_FORGEJO_REPOS=${PULL_R1/8h0m0s/999999h0m0s} STUB_FJ_BRANCH='{"commit":{"id":"old"}}'
+	run bash "$SCRIPT"
+	[ "$status" -eq 0 ]
+	! grep -q '/branches/' "$STUB_LOG"
+}
+
+@test "health: a push mirror with last_error is broken" {
+	export STUB_FORGEJO_REPOS='[{"name":"r1","full_name":"testuser/r1","owner":{"login":"testuser"},"mirror":false,"private":true,"original_url":"https://github.com/testuser/r1"}]'
+	export STUB_PUSH_MIRRORS='[{"remote_name":"remote_mirror_x","remote_address":"https://github.com/testuser/r1","last_error":"authentication required"}]'
+	run bash "$SCRIPT"
+	[ "$status" -eq 1 ]
+	[[ "$output" == *"push mirror remote_mirror_x: authentication required"* ]]
 }

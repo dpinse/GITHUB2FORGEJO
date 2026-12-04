@@ -96,3 +96,25 @@ migrate_env() {
 	[ "$status" -eq 0 ]
 	[ "$(forgejo_push_mirrors "$repo_name" | jq 'length')" -eq 1 ]
 }
+
+@test "health: a push mirror that cannot push is reported broken" {
+	forgejo_cleanup_repos
+	migrate_env
+	export STRATEGY=mirror MIRROR_DIRECTION=push
+	run_migration
+	[ "$status" -eq 0 ]
+	repo_name=$(forgejo_first_repo_name)
+
+	# The suite's token is read-only on purpose, so a real push is refused.
+	forgejo_load_env
+	_forgejo_api POST "/repos/$FORGEJO_USER/$repo_name/push_mirrors-sync" >/dev/null
+	for _ in $(seq 60); do
+		[ -n "$(forgejo_push_mirrors "$repo_name" | jq -r '.[0].last_error // empty')" ] && break
+		sleep 2
+	done
+
+	run_migration
+	[ "$status" -eq 1 ]
+	[[ "$output" == *"Broken mirrors"* ]]
+	[[ "$output" == *"$repo_name"*"push mirror"* ]]
+}

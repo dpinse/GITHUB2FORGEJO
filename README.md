@@ -187,11 +187,10 @@ cron expression that does not parse, rather than running and never firing.
 > Forgejo repositories on a timer. It is allowed, and logged as a warning at
 > every startup. Confirm a run with `DRY_RUN=Yes` first.
 
-Two things the scheduler does **not** do:
-
-- **Force content syncs.** Forgejo's own mirror interval handles that.
-- **Notice a stale token.** A rotated GitHub PAT leaves existing mirrors holding
-  the old one and they fail quietly. See item 7 in `TODO.md` and `docs/adr/0001-repair-pull-mirrors-by-re-migration.md`.
+The scheduler does **not** force content syncs; Forgejo's own mirror interval
+handles that. It does catch mirrors that have stopped syncing, for example
+after a GitHub token was revoked: see the health check under
+[What It Does](#what-it-does).
 
 ### 3. Automated Development & Testing Environment
 
@@ -341,12 +340,21 @@ token**.
    GitHub are also archived (read-only) on Forgejo after migration.
    - **Note**: This currently only applies to the `clone` strategy. Forgejo
      mirrors cannot be manually archived via the API.
-5. **Prune (Optional, `FORCE_SYNC`)**: Deletes pull mirrors whose GitHub source
+5. **Health check**: Reports every **broken mirror** at the end of the pass.
+   - A pull mirror is broken when its default branch is behind GitHub's even
+     though GitHub's last push is older than two sync intervals. Forgejo records
+     no error for a failed pull sync, so content is the only reliable signal;
+     a repo pushed more recently than that is not judged yet.
+   - A push mirror is broken when Forgejo recorded a `last_error` for it.
+   - A revoked or rotated GitHub token is the usual cause: Forgejo keeps the
+     token it was given when the mirror was created.
+6. **Prune (Optional, `FORCE_SYNC`)**: Deletes pull mirrors whose GitHub source
    no longer exists. Only **managed repos** are considered: owned by
    `FORGEJO_USER` and migrated from `github.com/GITHUB_USER/`. Mirrors of other
    sources, and repos of other owners the token can see, are never touched. An
    empty GitHub listing skips pruning entirely.
-6. **Exit code**: non-zero if anything in the pass failed.
+7. **Exit code**: non-zero if anything in the pass failed or any mirror is
+   broken.
 
 ## FAQ
 

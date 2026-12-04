@@ -29,15 +29,7 @@ needs QEMU. That happens on the first push.
 Also made `FORCE_SYNC` touch only managed repos (it used to consider every
 repo the token could see, first page only), and made it skip GitHub-disabled repos.
 
-## 6. Health report
-
-The report lists every broken mirror at the end of each pass.
-
-- **Pull mirror:** broken when the latest commit on the default branch differs
-  between GitHub and Forgejo, **and** GitHub's `pushed_at` is older than 2× the
-  mirror's sync interval. Forgejo's `mirror_updated` can't be used, because it moves forward even when a sync fails. Forgejo also exposes no error field for pull mirrors.
-- **Push mirror:** broken when `last_error` on `GET .../push_mirrors` is non-empty.
-- Clones are not checked.
+## 6. ~~Health report~~ (done 2026-12-03)
 
 ## 7. Repair (`REPAIR_MIRRORS=Yes`)
 
