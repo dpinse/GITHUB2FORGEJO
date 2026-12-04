@@ -90,10 +90,15 @@ forgejo_curl() {
 
 # Function: DELETE a Forgejo API path. Returns 0 only on a 2xx status: a
 # successful DELETE has an empty body, which safe_curl alone counts as failure.
+# On failure, delete_error says why (e.g. the token lacks the write:user scope).
 forgejo_delete() {
-	local code
-	code=$(forgejo_curl -w "%{http_code}" -o /dev/null -X DELETE "$FORGEJO_URL/api/v1/$1") &&
-		[ "$code" -ge 200 ] && [ "$code" -lt 300 ]
+	local out code
+	delete_error="network error"
+	out=$(forgejo_curl -w $'\n%{http_code}' -X DELETE "$FORGEJO_URL/api/v1/$1") || return 1
+	code=${out##*$'\n'}
+	[ "$code" -ge 200 ] 2>/dev/null && [ "$code" -lt 300 ] && return 0
+	delete_error="HTTP $code: $(jq -r '.message // empty' <<<"${out%$'\n'*}" 2>/dev/null)"
+	return 1
 }
 
 # Function: add a push mirror from a Forgejo repo to its GitHub repo, using the
@@ -879,8 +884,9 @@ repair_pull_mirror() {
 	echo -e " ${green}Done.${reset}"
 	echo -ne "  ${blue}Swapping it into place...${reset}"
 	if ! forgejo_delete "repos/$full_name"; then
-		echo -e " ${red}Could not delete the broken mirror; removing the new copy instead.${reset}"
-		forgejo_delete "repos/$FORGEJO_USER/$tmp" || true
+		echo -e " ${red}Could not delete the broken mirror ($delete_error); removing the new copy instead.${reset}"
+		forgejo_delete "repos/$FORGEJO_USER/$tmp" ||
+			echo -e "  ${red}That failed too; delete $FORGEJO_URL/$FORGEJO_USER/$tmp by hand.${reset}"
 		return 1
 	fi
 	if ! response=$(forgejo_curl -X PATCH -H "Content-Type: application/json" -d "$(jq -nc --arg n "$name" '{name: $n}')" \
@@ -917,7 +923,7 @@ if $REPAIR_MIRRORS; then
 		else
 			echo -ne "  ${blue}Replacing push mirror ${broken_remote[$i]}...${reset}"
 			if ! forgejo_delete "repos/$full_name/push_mirrors/${broken_remote[$i]}"; then
-				echo -e " ${red}Could not delete the broken push mirror.${reset}"
+				echo -e " ${red}Could not delete the broken push mirror ($delete_error).${reset}"
 			elif add_push_mirror "$full_name" "$github_url"; then
 				repaired+=("$i")
 			fi
@@ -945,13 +951,10 @@ if $FORCE_SYNC && [ -n "$managed" ]; then
 			continue
 		fi
 		echo -ne "${red}Deleting ${yellow}$FORGEJO_URL/$full_name${red} because the mirror source doesn't exist on GitHub anymore...${reset}"
-		if ! delete_response=$(forgejo_curl -w "%{http_code}" -o /dev/null -X DELETE "$FORGEJO_URL/api/v1/repos/$full_name"); then
-			echo -e " ${red}Failed (network error).${reset}"
-			failures=$((failures + 1))
-		elif [ "$delete_response" -ge 200 ] && [ "$delete_response" -lt 300 ]; then
+		if forgejo_delete "repos/$full_name"; then
 			echo -e " ${green}Success!${reset}"
 		else
-			echo -e " ${red}Failed (HTTP $delete_response).${reset}"
+			echo -e " ${red}Failed ($delete_error).${reset}"
 			failures=$((failures + 1))
 		fi
 	done 3< <(jq -r '.[] | select(.mirror and (env.GITHUB_TOKEN != "" or .private == false)) |

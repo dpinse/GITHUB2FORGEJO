@@ -47,7 +47,9 @@ case "$method $url" in
 *api.github.com/repos/*) echo "${STUB_GH_REPO:-{\"id\":1\}}" ;;
 *api.github.com*) echo '[]' ;;
 # Like the real API: a DELETE has an empty body; only -w prints the status.
-DELETE*) $status_only && echo 204; true ;;
+DELETE*)
+	if [ -n "$STUB_DELETE_REFUSED" ]; then printf '%s\n403' "$STUB_DELETE_REFUSED"
+	else $status_only && echo 204; true; fi ;;
 */user/repos*page=1) echo "${STUB_FORGEJO_REPOS:-[]}" ;;
 */user/repos*) echo '[]' ;;
 */repos/migrate)
@@ -203,6 +205,16 @@ PULL_R1='[{"name":"r1","full_name":"testuser/r1","owner":{"login":"testuser"},"m
 	[ "$status" -eq 1 ]
 	[[ "$output" == *"broken mirror is untouched"* ]]
 	! grep -q -- '-X DELETE.*/repos/testuser/r1$' "$STUB_LOG"
+}
+
+@test "repair: a refused delete says why, and leaves no PATCH behind" {
+	export STUB_FORGEJO_REPOS=$PULL_R1 STUB_FJ_BRANCH='{"commit":{"id":"old"}}' REPAIR_MIRRORS=Yes
+	export STUB_DELETE_REFUSED='{"message":"token does not have at least one of required scope(s): [write:user]"}'
+	run bash "$SCRIPT"
+	[ "$status" -eq 1 ]
+	[[ "$output" == *"Could not delete the broken mirror (HTTP 403: token does not have"*"[write:user])"* ]]
+	[[ "$output" == *"delete $FORGEJO_URL/testuser/r1.repair by hand"* ]]
+	! grep -q -- '-X PATCH' "$STUB_LOG"
 }
 
 @test "repair: not attempted when the current token cannot read the repo" {

@@ -345,9 +345,11 @@ token**.
 4. Click `Applications` on the left
 5. Generate a token. Expand the permissions and set:
    - `repository`: **Read and Write**
-   - `user`: **Read**. Listing your repos (`/api/v1/user/repos`) needs it;
-     without it the health check, repair, renames and prune all fail with
-     `token does not have at least one of required scope(s): [read:user]`.
+   - `user`: **Read and Write**. Listing your repos (`/api/v1/user/repos`)
+     needs Read; without it the health check, repair, renames and prune all
+     fail with `token does not have at least one of required scope(s): [read:user]`.
+     Deleting a repo needs Write; without it repair and prune fail with
+     `... required scope(s): [write:user]`.
    - `organization`: **Read** too, if `FORGEJO_USER` is an organization.
 6. Either enter when prompted or save to FORGEJO_TOKEN w/
    `export FORGEJO_TOKEN=<Your token here>`
