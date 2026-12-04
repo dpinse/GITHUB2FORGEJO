@@ -84,6 +84,37 @@ forgejo_curl() {
 	safe_curl --max-time 120 -H @<(printf 'Authorization: token %s\n' "$FORGEJO_TOKEN") "$@"
 }
 
+# Function: DELETE a Forgejo API path. Returns 0 only on a 2xx status: a
+# successful DELETE has an empty body, which safe_curl alone counts as failure.
+forgejo_delete() {
+	local code
+	code=$(forgejo_curl -w "%{http_code}" -o /dev/null -X DELETE "$FORGEJO_URL/api/v1/$1") &&
+		[ "$code" -ge 200 ] && [ "$code" -lt 300 ]
+}
+
+# Function: add a push mirror from a Forgejo repo to its GitHub repo, using the
+# current GITHUB_TOKEN. Prints the outcome; returns 1 on failure.
+# Parameters: $1 - Forgejo full_name, $2 - GitHub repo URL
+add_push_mirror() {
+	local payload response error
+	payload=$(jq -n \
+		--arg remote_address "$2" \
+		--arg remote_username "$GITHUB_USER" \
+		--arg interval "$PUSH_MIRROR_INTERVAL" \
+		--argjson sync_on_commit "$PUSH_MIRROR_SYNC_ON_COMMIT" \
+		'{remote_address: $remote_address, remote_username: $remote_username, remote_password: env.GITHUB_TOKEN, interval: $interval, sync_on_commit: $sync_on_commit}')
+	if ! response=$(forgejo_curl -H "Content-Type: application/json" --data-binary @- "$FORGEJO_URL/api/v1/repos/$1/push_mirrors" <<<"$payload"); then
+		echo -e " ${red}Push mirror request failed.${reset}"
+		return 1
+	fi
+	error=$(echo "$response" | jq -r '.message // empty')
+	if [ -n "$error" ]; then
+		echo -e " ${red}Error: $error${reset}"
+		return 1
+	fi
+	echo -e " ${green}Done!${reset}"
+}
+
 # Function: list the Forgejo repos this tool manages: owned by FORGEJO_USER and
 # migrated from GITHUB_USER's GitHub account. Nothing else on the instance is
 # ever touched -- /user/repos also returns other orgs' repos and mirrors of
@@ -332,6 +363,16 @@ if [[ "$VISIBILITY" != "private" && "$VISIBILITY" != "public" && "$VISIBILITY" !
 	exit 1
 fi
 
+# Get the REPAIR_MIRRORS setting. Repairing a pull mirror deletes and
+# re-migrates it (docs/adr/0001), so this is opt-in.
+REPAIR_MIRRORS=$(or_default "$REPAIR_MIRRORS" "${yellow}Repair broken mirrors with the current GitHub token? Pull mirrors are re-migrated, losing Forgejo-only data (Yes/No):${reset}" "No")
+REPAIR_MIRRORS="$(echo "$REPAIR_MIRRORS" | tr -d '\n' | tr '[:upper:]' '[:lower:]')"
+if [[ "$REPAIR_MIRRORS" =~ ^y(es)?$ ]]; then
+	REPAIR_MIRRORS=true
+else
+	REPAIR_MIRRORS=false
+fi
+
 # Get the DRY_RUN setting from the environment or via prompt.
 DRY_RUN=$(or_default "$DRY_RUN" "${yellow}Preview actions without executing (dry run)? (Yes/No):${reset}" "No")
 
@@ -350,6 +391,7 @@ echo -e "${green}Migrate forks is set to: ${MIGRATE_FORKS}${reset}"
 echo -e "${green}Visibility is set to: ${VISIBILITY}${reset}"
 echo -e "${green}Max remote refs is set to: ${MAX_REMOTE_REFS}${reset}"
 echo -e "${green}Dry run is set to: ${DRY_RUN}${reset}"
+echo -e "${green}Repair mirrors is set to: ${REPAIR_MIRRORS}${reset}"
 if [[ "$STRATEGY" == "mirror" ]]; then
 	echo -e "${green}Mirror direction is set to: ${MIRROR_DIRECTION}${reset}"
 	if [[ "$MIRROR_DIRECTION" == "push" ]]; then
@@ -632,24 +674,8 @@ while read -r repo <&3; do
 				continue
 			fi
 
-			push_mirror_payload=$(jq -n \
-				--arg remote_address "$github_repo_url" \
-				--arg remote_username "$GITHUB_USER" \
-				--arg interval "$PUSH_MIRROR_INTERVAL" \
-				--argjson sync_on_commit "$PUSH_MIRROR_SYNC_ON_COMMIT" \
-				'{remote_address: $remote_address, remote_username: $remote_username, remote_password: env.GITHUB_TOKEN, interval: $interval, sync_on_commit: $sync_on_commit}')
-
-			push_mirror_response=$(forgejo_curl -H "Content-Type: application/json" --data-binary @- "$FORGEJO_URL/api/v1/repos/$FORGEJO_USER/$repo_name/push_mirrors" <<<"$push_mirror_payload") || {
-				echo -e " ${red}Push mirror request failed.${reset}"
+			if ! add_push_mirror "$FORGEJO_USER/$repo_name" "$github_repo_url"; then
 				failures=$((failures + 1))
-				continue
-			}
-			push_mirror_error=$(echo "$push_mirror_response" | jq -r '.message // empty')
-			if [ -n "$push_mirror_error" ]; then
-				echo -e " ${red}Error: $push_mirror_error${reset}"
-				failures=$((failures + 1))
-			else
-				echo -e " ${green}Done!${reset}"
 			fi
 		else
 			echo -e " ${cyan}[DRY RUN] Would set up push mirror: $repo_name → $github_repo_url${reset}"
@@ -670,7 +696,7 @@ fi
 # -------------------------
 # One entry per broken mirror, in parallel arrays. broken_remote is the push
 # mirror's remote name, empty for a pull mirror.
-broken_repo=() broken_reason=() broken_remote=()
+broken_repo=() broken_reason=() broken_remote=() broken_address=()
 
 # Pull mirrors. Forgejo records no error for a failed pull sync, and its
 # mirror_updated advances even on failure, so the only honest signal is the
@@ -697,7 +723,7 @@ while IFS=$'\t' read -r full_name gh_name branch <&3; do
 	fi
 	fj_sha=$(forgejo_curl "$FORGEJO_URL/api/v1/repos/$full_name/branches/$branch" | jq -r '.commit.id // empty' 2>/dev/null)
 	if [ "$fj_sha" != "$gh_sha" ]; then
-		broken_repo+=("$full_name") broken_remote+=("")
+		broken_repo+=("$full_name") broken_remote+=("") broken_address+=("")
 		broken_reason+=("pull mirror: '$branch' is behind GitHub (Forgejo ${fj_sha:-nothing}, GitHub $gh_sha)")
 	fi
 done 3< <(echo "$pull_candidates")
@@ -710,18 +736,97 @@ while read -r full_name <&3; do
 		failures=$((failures + 1))
 		continue
 	fi
-	while IFS=$'\t' read -r remote_name last_error <&4; do
+	while IFS=$'\t' read -r remote_name remote_address last_error <&4; do
 		[ -n "$remote_name" ] || continue
-		broken_repo+=("$full_name") broken_remote+=("$remote_name")
+		broken_repo+=("$full_name") broken_remote+=("$remote_name") broken_address+=("$remote_address")
 		broken_reason+=("push mirror $remote_name: $last_error")
-	done 4< <(jq -r '.[] | select((.last_error // "") != "") | [.remote_name, (.last_error | gsub("[\t\n]"; " "))] | @tsv' <<<"$push_mirrors")
+	done 4< <(jq -r '.[] | select((.last_error // "") != "") | [.remote_name, .remote_address, (.last_error | gsub("[\t\n]"; " "))] | @tsv' <<<"$push_mirrors")
 done 3< <(jq -r '.[] | select(.mirror | not) | .full_name' <<<"${managed:-[]}")
 
 # -------------------------
-# 4. (Optional) Prune: delete pull mirrors whose GitHub source no longer exists.
+# 4. (Optional) Repair broken mirrors with the current GitHub token.
+# -------------------------
+# See docs/adr/0001. Forgejo has no API to change a pull mirror's credential,
+# so a pull mirror is re-migrated: into <name>.repair first, and the broken one
+# is deleted only once that copy exists -- a failed repair never loses the repo.
+# Push mirrors are deleted and re-added. Either way the current token must be
+# able to read the repo on GitHub, or the token is the problem and is reported.
+repair_pull_mirror() {
+	local full_name="$1" name="${1#*/}" fj gh payload response tmp
+	tmp="$name.repair"
+	fj=$(jq -c --arg n "$name" '.[] | select(.name == $n)' <<<"$managed")
+	gh=$(jq -c --arg n "$name" '.[] | select(.name == $n)' <<<"$all_repos")
+	# A leftover from an earlier failed repair; it is ours and stale.
+	forgejo_delete "repos/$FORGEJO_USER/$tmp" || true
+	payload=$(jq -n --argjson fj "$fj" --argjson gh "$gh" --arg owner "$FORGEJO_USER" --arg tmp "$tmp" '{
+		clone_addr: $gh.html_url, mirror: true, private: $fj.private, repo_owner: $owner,
+		repo_name: $tmp, mirror_interval: $fj.mirror_interval, description: ($fj.description // ""),
+		auth_token: (if env.GITHUB_TOKEN != "" then env.GITHUB_TOKEN else null end)}')
+	echo -ne "  ${blue}Re-migrating into ${white}$tmp${blue}...${reset}"
+	if ! response=$(forgejo_curl --max-time 0 -H "Content-Type: application/json" --data-binary @- "$FORGEJO_URL/api/v1/repos/migrate" <<<"$payload") ||
+		[ -n "$(jq -r '.message // empty' <<<"$response")" ]; then
+		echo -e " ${red}Failed: $(jq -r '.message // "request failed"' <<<"$response" 2>/dev/null). The broken mirror is untouched.${reset}"
+		forgejo_delete "repos/$FORGEJO_USER/$tmp" || true
+		return 1
+	fi
+	echo -e " ${green}Done.${reset}"
+	echo -ne "  ${blue}Swapping it into place...${reset}"
+	if ! forgejo_delete "repos/$full_name"; then
+		echo -e " ${red}Could not delete the broken mirror; removing the new copy instead.${reset}"
+		forgejo_delete "repos/$FORGEJO_USER/$tmp" || true
+		return 1
+	fi
+	if ! response=$(forgejo_curl -X PATCH -H "Content-Type: application/json" -d "$(jq -nc --arg n "$name" '{name: $n}')" \
+		"$FORGEJO_URL/api/v1/repos/$FORGEJO_USER/$tmp") || [ -n "$(jq -r '.message // empty' <<<"$response")" ]; then
+		echo -e " ${red}Rename failed. The repaired mirror is at $FORGEJO_URL/$FORGEJO_USER/$tmp -- rename it to $name by hand.${reset}"
+		return 1
+	fi
+	echo -e " ${green}Done.${reset}"
+}
+
+repaired=() # indexes into broken_* that were repaired
+if $REPAIR_MIRRORS; then
+	for i in "${!broken_repo[@]}"; do
+		full_name=${broken_repo[$i]} name=${broken_repo[$i]#*/}
+		github_url="https://github.com/$GITHUB_USER/$name"
+		# A push mirror to anything but this repo's GitHub counterpart belongs to
+		# someone else, with credentials this tool does not have.
+		if [ -n "${broken_remote[$i]}" ] &&
+			[ "$(sed -E 's#^(https?://)[^/@]*@#\1#; s#\.git$##' <<<"${broken_address[$i]}")" != "$github_url" ]; then
+			echo -e "${yellow}Not repairing $full_name's push mirror to ${broken_address[$i]}: not its GitHub repo.${reset}"
+			continue
+		fi
+		if ! github_curl "https://api.github.com/repos/$GITHUB_USER/$name" | jq -e '.id' >/dev/null 2>&1; then
+			echo -e "${red}Not repairing $full_name: the current GitHub token cannot read $github_url. The token is the problem.${reset}"
+			continue
+		fi
+		if $DRY_RUN; then
+			echo -e "${cyan}[DRY RUN] Would repair $full_name (${broken_reason[$i]})${reset}"
+			continue
+		fi
+		echo -e "${blue}Repairing ${white}$FORGEJO_URL/$full_name${blue} (${broken_reason[$i]})${reset}"
+		if [ -z "${broken_remote[$i]}" ]; then
+			repair_pull_mirror "$full_name" && repaired+=("$i")
+		else
+			echo -ne "  ${blue}Replacing push mirror ${broken_remote[$i]}...${reset}"
+			if ! forgejo_delete "repos/$full_name/push_mirrors/${broken_remote[$i]}"; then
+				echo -e " ${red}Could not delete the broken push mirror.${reset}"
+			elif add_push_mirror "$full_name" "$github_url"; then
+				repaired+=("$i")
+			fi
+		fi
+	done
+fi
+for i in "${repaired[@]}"; do
+	unset "broken_repo[$i]" "broken_reason[$i]"
+done
+
+# -------------------------
+# 5. (Optional) Prune: delete pull mirrors whose GitHub source no longer exists.
 # -------------------------
 # The early exit above for an empty GitHub listing also keeps a token that
-# suddenly sees nothing from wiping every mirror.
+# suddenly sees nothing from wiping every mirror. A <name>.repair repo is never
+# pruned: if a repair's final rename failed, it is the only good copy.
 if $FORCE_SYNC && [ -n "$managed" ]; then
 	github_repo_names=$(echo "$all_repos" | jq -r '.[].name')
 	# Without a token GitHub hides private repos, so they are never pruned.
@@ -743,13 +848,18 @@ if $FORCE_SYNC && [ -n "$managed" ]; then
 			echo -e " ${red}Failed (HTTP $delete_response).${reset}"
 			failures=$((failures + 1))
 		fi
-	done 3< <(jq -r '.[] | select(.mirror and (env.GITHUB_TOKEN != "" or .private == false)) | .full_name' <<<"$managed")
+	done 3< <(jq -r '.[] | select(.mirror and (env.GITHUB_TOKEN != "" or .private == false)) |
+		select(.full_name | endswith(".repair") | not) | .full_name' <<<"$managed")
 fi
 
 # -------------------------
-# 5. Report.
+# 6. Report.
 # -------------------------
+if [ "${#repaired[@]}" -gt 0 ]; then
+	echo -e "${green}Repaired ${#repaired[@]} mirror(s).${reset}"
+fi
 if [ "${#broken_repo[@]}" -gt 0 ]; then
+	$REPAIR_MIRRORS || echo -e "${yellow}Set REPAIR_MIRRORS=Yes to repair these with the current GitHub token.${reset}"
 	echo -e "${red}Broken mirrors (${#broken_repo[@]}):${reset}"
 	for i in "${!broken_repo[@]}"; do
 		echo -e "  ${red}$FORGEJO_URL/${broken_repo[$i]}${reset} -- ${broken_reason[$i]}"

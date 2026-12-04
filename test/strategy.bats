@@ -27,6 +27,7 @@ migrate_env() {
 	export SORT_DIRECTION=desc
 	export PUSH_MIRROR_INTERVAL=8h
 	export PUSH_MIRROR_SYNC_ON_COMMIT=Yes
+	export REPAIR_MIRRORS=No
 }
 
 @test "clone: migrates repos as one-time copy (mirror=false)" {
@@ -117,4 +118,56 @@ migrate_env() {
 	[ "$status" -eq 1 ]
 	[[ "$output" == *"Broken mirrors"* ]]
 	[[ "$output" == *"$repo_name"*"push mirror"* ]]
+}
+
+@test "repair: a push mirror that cannot push is replaced" {
+	forgejo_cleanup_repos
+	migrate_env
+	export STRATEGY=mirror MIRROR_DIRECTION=push
+	run_migration
+	repo_name=$(forgejo_first_repo_name)
+	forgejo_load_env
+	_forgejo_api POST "/repos/$FORGEJO_USER/$repo_name/push_mirrors-sync" >/dev/null
+	for _ in $(seq 60); do
+		[ -n "$(forgejo_push_mirrors "$repo_name" | jq -r '.[0].last_error // empty')" ] && break
+		sleep 2
+	done
+	old_remote=$(forgejo_push_mirrors "$repo_name" | jq -r '.[0].remote_name')
+
+	export REPAIR_MIRRORS=Yes
+	run_migration
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"Repaired 1 mirror(s)"* ]]
+	[ "$(forgejo_push_mirrors "$repo_name" | jq 'length')" -eq 1 ]
+	[ "$(forgejo_push_mirrors "$repo_name" | jq -r '.[0].remote_name')" != "$old_remote" ]
+}
+
+@test "repair: a pull mirror with the wrong content is detected, then re-migrated" {
+	forgejo_cleanup_repos
+	migrate_env
+	export STRATEGY=mirror MIRROR_DIRECTION=pull
+	# The two least recently pushed public repos sharing a default branch: A
+	# is the mirror, B supplies content that disagrees with GitHub's A.
+	read -r a b < <(curl -sS --max-time 30 "https://api.github.com/users/$GITHUB_USER/repos?type=owner&sort=pushed&direction=asc&per_page=100" |
+		jq -r '[.[] | select((.fork or .disabled or .size == 0) | not)] | group_by(.default_branch) |
+			map(select(length >= 2)) | first | "\(.[0].name) \(.[1].name)"')
+	forgejo_create_repo "$a" false "" "https://github.com/$GITHUB_USER/$b"
+	forgejo_repo_exists "$a"
+
+	run_migration
+	[ "$status" -eq 1 ]
+	[[ "$output" == *"Broken mirrors (1)"* ]]
+	[[ "$output" == *"$a"*"behind GitHub"* ]]
+
+	export REPAIR_MIRRORS=Yes
+	run_migration
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"Repaired 1 mirror(s)"* ]]
+	[ "$(forgejo_repo_field "$a" '.mirror')" = "true" ]
+	! forgejo_repo_exists "$a.repair"
+
+	# And the content now matches GitHub's A.
+	branch=$(forgejo_repo_field "$a" '.default_branch')
+	gh_sha=$(curl -sS --max-time 30 "https://api.github.com/repos/$GITHUB_USER/$a/commits/$branch" | jq -r .sha)
+	[ "$(forgejo_load_env; _forgejo_api GET "/repos/$FORGEJO_USER/$a/branches/$branch" | jq -r .commit.id)" = "$gh_sha" ]
 }

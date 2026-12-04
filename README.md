@@ -75,6 +75,7 @@ variables:
 | `SORT`                   | Sort repos by: `created`, `updated`, `pushed`, or `full_name` (default: `pushed`) |
 | `SORT_DIRECTION`         | Sort direction: `asc` or `desc` (default: `desc`)                                 |
 | `DRY_RUN`                | Set to `Yes` to preview actions without executing (dry run mode, default: `No`)   |
+| `REPAIR_MIRRORS`         | Set to `Yes` to repair broken mirrors with the current `GITHUB_TOKEN` (default: `No`). See below |
 | `MAX_REMOTE_REFS`        | Skip repos advertising more refs than this (default: `10000`, `0` disables)       |
 | `CRON_SCHEDULE`          | Cron expression for scheduled runs. Blank (default) = run once and exit           |
 | `TZ`                     | IANA timezone for `CRON_SCHEDULE`, e.g. `America/Toronto` (default: `UTC`)        |
@@ -348,15 +349,42 @@ token**.
    - A push mirror is broken when Forgejo recorded a `last_error` for it.
    - A revoked or rotated GitHub token is the usual cause: Forgejo keeps the
      token it was given when the mirror was created.
-6. **Prune (Optional, `FORCE_SYNC`)**: Deletes pull mirrors whose GitHub source
+6. **Repair (Optional, `REPAIR_MIRRORS`)**: Fixes broken mirrors with the
+   current `GITHUB_TOKEN`, so after revoking or rotating a token you update
+   `.env` and let the next pass repair everything.
+   - Forgejo has no API to change a pull mirror's stored token, so a pull
+     mirror is **re-migrated**: into `<name>.repair` first, then the broken one
+     is deleted and the new copy renamed into place. Anything that exists only
+     on Forgejo (local issues, stars, webhooks) is lost; see
+     `docs/adr/0001-repair-pull-mirrors-by-re-migration.md`.
+   - A push mirror is deleted and re-added. Push mirrors to anywhere other
+     than the repo's own GitHub counterpart are reported but never touched.
+   - Nothing is repaired unless the current token can read the repo on GitHub.
+   - If the final rename ever fails, the repaired copy is left at
+     `<name>.repair` and the error says so; prune never deletes it.
+7. **Prune (Optional, `FORCE_SYNC`)**: Deletes pull mirrors whose GitHub source
    no longer exists. Only **managed repos** are considered: owned by
    `FORGEJO_USER` and migrated from `github.com/GITHUB_USER/`. Mirrors of other
    sources, and repos of other owners the token can see, are never touched. An
    empty GitHub listing skips pruning entirely.
-7. **Exit code**: non-zero if anything in the pass failed or any mirror is
-   broken.
+8. **Exit code**: non-zero if anything in the pass failed or any mirror is
+   still broken.
 
 ## FAQ
+
+### ❓ I revoked or rotated my GitHub token and some mirrors stopped syncing
+
+Forgejo keeps the token each mirror was created with, so revoking it breaks
+private pull mirrors and all push mirrors, silently. Re-running the script with
+a new token does not touch existing repos. To fix it:
+
+1. Put the new token in `GITHUB_TOKEN`.
+2. Run once with `DRY_RUN=Yes REPAIR_MIRRORS=Yes` to see what would be repaired.
+3. Run with `REPAIR_MIRRORS=Yes`.
+
+A pull mirror only shows up as broken once GitHub has a commit Forgejo is
+missing, after two sync intervals. Read "Repair" under
+[What It Does](#what-it-does) for what re-migrating a pull mirror discards.
 
 ### ❓ What is the difference between mirroring and cloning?
 

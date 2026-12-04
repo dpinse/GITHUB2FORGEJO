@@ -31,15 +31,7 @@ repo the token could see, first page only), and made it skip GitHub-disabled rep
 
 ## 6. ~~Health report~~ (done 2026-12-03)
 
-## 7. Repair (`REPAIR_MIRRORS=Yes`)
-
-See ADR 0001. Repair only when the current `GITHUB_TOKEN` can read the repo on
-GitHub; otherwise report that the token is the problem.
-
-- **Pull mirror:** migrate to `<name>.repair` with the current token. Only if that succeeds, delete the broken mirror and rename the new copy into place.
-- **Push mirror:** `DELETE .../push_mirrors/{name}`, then POST it again with the current token.
-
-Tag `v1.0.0` once this ships.
+## 7. ~~Repair (`REPAIR_MIRRORS=Yes`)~~ (done 2026-12-03)
 
 ## 8. Follow GitHub renames
 

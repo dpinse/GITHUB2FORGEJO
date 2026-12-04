@@ -17,12 +17,17 @@ setup() {
 	cat >"$STUB_DIR/curl" <<'STUB'
 #!/bin/bash
 printf '%s\n' "$*" >>"$STUB_LOG"
-data=false url="" method=GET
+data=false url="" method=GET body="" status_only=false
 while [ $# -gt 0 ]; do
 	case "$1" in
 	-H) [[ "$2" == @* ]] && cat "${2#@}" >>"$STUB_HEADERS"; shift ;;
-	--data-binary | -d) data=true; [ "$2" = "@-" ] && cat >/dev/null; shift ;;
+	--data-binary | -d)
+		data=true
+		if [ "$2" = "@-" ]; then body=$(cat); else body=$2; fi
+		printf '%s %s\n' "$url" "$body" | grep -v SENTINEL >>"$STUB_LOG.bodies"
+		shift ;;
 	-X) method="$2"; shift ;;
+	-w) status_only=true; shift ;;
 	http*) url="$1" ;;
 	esac
 	shift
@@ -31,11 +36,15 @@ case "$method $url" in
 *api.github.com/user/repos*page=1*)
 	echo '[{"name":"r1","full_name":"testuser/r1","html_url":"https://github.com/testuser/r1","private":true,"pushed_at":"2020-01-01T00:00:00Z","default_branch":"main","archived":false,"fork":false,"owner":{"login":"testuser"}},{"name":"dmca","full_name":"testuser/dmca","html_url":"https://github.com/testuser/dmca","private":false,"archived":false,"fork":false,"disabled":true,"owner":{"login":"testuser"}}]' ;;
 *api.github.com/repos/*/commits/*) echo "${STUB_GH_COMMIT:-{\"sha\":\"aaa\"\}}" ;;
+*api.github.com/repos/*) echo "${STUB_GH_REPO:-{\"id\":1\}}" ;;
 *api.github.com*) echo '[]' ;;
-DELETE*) echo 204 ;;
+# Like the real API: a DELETE has an empty body; only -w prints the status.
+DELETE*) $status_only && echo 204; true ;;
 */user/repos*page=1) echo "${STUB_FORGEJO_REPOS:-[]}" ;;
 */user/repos*) echo '[]' ;;
-*/repos/migrate) echo "${STUB_MIGRATE_RESPONSE:-{\}}" ;;
+*/repos/migrate)
+	if [[ "$body" == *'.repair"'* && -n "$STUB_REPAIR_MIGRATE_FAIL" ]]; then echo '{"message":"clone failed"}'
+	else echo "${STUB_MIGRATE_RESPONSE:-{\}}"; fi ;;
 */branches/*) echo "${STUB_FJ_BRANCH:-{\"commit\":{\"id\":\"aaa\"\}\}}" ;;
 */push_mirrors) $data && echo '{}' || echo "${STUB_PUSH_MIRRORS:-[]}" ;;
 *) echo '{}' ;;
@@ -54,7 +63,7 @@ STUB
 	export FORGEJO_URL=http://forgejo.invalid FORGEJO_USER=testuser
 	export STRATEGY=mirror MIRROR_DIRECTION=push DRY_RUN=No FORCE_SYNC=Yes
 	export VISIBILITY=both SORT=pushed SORT_DIRECTION=desc
-	export MIGRATE_ARCHIVE_STATUS=Yes MIGRATE_FORKS=Yes MAX_REMOTE_REFS=10000
+	export MIGRATE_ARCHIVE_STATUS=Yes MIGRATE_FORKS=Yes MAX_REMOTE_REFS=10000 REPAIR_MIRRORS=No
 	export PUSH_MIRROR_INTERVAL=8h PUSH_MIRROR_SYNC_ON_COMMIT=Yes
 }
 
@@ -152,4 +161,73 @@ PULL_R1='[{"name":"r1","full_name":"testuser/r1","owner":{"login":"testuser"},"m
 	run bash "$SCRIPT"
 	[ "$status" -eq 1 ]
 	[[ "$output" == *"push mirror remote_mirror_x: authentication required"* ]]
+}
+
+# ---- REPAIR_MIRRORS ----
+
+@test "repair: off by default; broken mirrors are reported with a hint" {
+	export STUB_FORGEJO_REPOS=$PULL_R1 STUB_FJ_BRANCH='{"commit":{"id":"old"}}'
+	run bash "$SCRIPT"
+	[ "$status" -eq 1 ]
+	[[ "$output" == *"Set REPAIR_MIRRORS=Yes"* ]]
+	! grep -q '\.repair' "$STUB_LOG"
+}
+
+@test "repair: a broken pull mirror is re-migrated beside it, then swapped in" {
+	export STUB_FORGEJO_REPOS=$PULL_R1 STUB_FJ_BRANCH='{"commit":{"id":"old"}}' REPAIR_MIRRORS=Yes
+	run bash "$SCRIPT"
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"Repaired 1 mirror(s)"* ]]
+	# Order matters: new copy first, old deleted only after, then the rename.
+	grep -q '"repo_name": *"r1.repair"' "$STUB_LOG.bodies"
+	grep -q '"mirror_interval": *"8h0m0s"' "$STUB_LOG.bodies"
+	del_old=$(grep -n -- '-X DELETE.*/repos/testuser/r1$' "$STUB_LOG" | cut -d: -f1)
+	rename=$(grep -n -- '-X PATCH.*/repos/testuser/r1.repair$' "$STUB_LOG" | cut -d: -f1)
+	post=$(grep -n 'repos/migrate' "$STUB_LOG" | tail -1 | cut -d: -f1)
+	[ "$post" -lt "$del_old" ] && [ "$del_old" -lt "$rename" ]
+}
+
+@test "repair: if the new copy fails, the broken mirror is left alone" {
+	export STUB_FORGEJO_REPOS=$PULL_R1 STUB_FJ_BRANCH='{"commit":{"id":"old"}}' REPAIR_MIRRORS=Yes
+	export STUB_REPAIR_MIGRATE_FAIL=1
+	run bash "$SCRIPT"
+	[ "$status" -eq 1 ]
+	[[ "$output" == *"broken mirror is untouched"* ]]
+	! grep -q -- '-X DELETE.*/repos/testuser/r1$' "$STUB_LOG"
+}
+
+@test "repair: not attempted when the current token cannot read the repo" {
+	export STUB_FORGEJO_REPOS=$PULL_R1 STUB_FJ_BRANCH='{"commit":{"id":"old"}}' REPAIR_MIRRORS=Yes
+	export STUB_GH_REPO='{"message":"Not Found"}'
+	run bash "$SCRIPT"
+	[ "$status" -eq 1 ]
+	[[ "$output" == *"token cannot read"* ]]
+	! grep -q '\.repair' "$STUB_LOG"
+}
+
+@test "repair: dry run only says what it would repair" {
+	export STUB_FORGEJO_REPOS=$PULL_R1 STUB_FJ_BRANCH='{"commit":{"id":"old"}}' REPAIR_MIRRORS=Yes DRY_RUN=Yes
+	run bash "$SCRIPT"
+	[[ "$output" == *"[DRY RUN] Would repair testuser/r1"* ]]
+	! grep -q -- '-X DELETE\|-X PATCH' "$STUB_LOG"
+}
+
+@test "repair: a broken GitHub push mirror is replaced, a foreign one is not" {
+	export STUB_FORGEJO_REPOS='[{"name":"r1","full_name":"testuser/r1","owner":{"login":"testuser"},"mirror":false,"private":true,"original_url":"https://github.com/testuser/r1"}]'
+	export STUB_PUSH_MIRRORS='[
+	 {"remote_name":"gh","remote_address":"https://github.com/testuser/r1.git","last_error":"auth failed"},
+	 {"remote_name":"gl","remote_address":"https://gitlab.com/someone/r1","last_error":"auth failed"}]'
+	export REPAIR_MIRRORS=Yes
+	run bash "$SCRIPT"
+	[[ "$output" == *"Not repairing testuser/r1's push mirror to https://gitlab.com/someone/r1"* ]]
+	grep -q -- '-X DELETE.*/push_mirrors/gh$' "$STUB_LOG"
+	! grep -q -- '-X DELETE.*/push_mirrors/gl$' "$STUB_LOG"
+	[[ "$output" == *"Repaired 1 mirror(s)"* ]] # deleted *and* re-added
+	[[ "$output" == *"Broken mirrors (1)"* ]]   # the foreign one stays broken
+}
+
+@test "prune: never deletes a .repair copy" {
+	export STUB_FORGEJO_REPOS='[{"name":"r1.repair","full_name":"testuser/r1.repair","owner":{"login":"testuser"},"mirror":true,"private":false,"original_url":"https://github.com/testuser/r1"}]'
+	run bash "$SCRIPT"
+	! grep -q -- '-X DELETE' "$STUB_LOG"
 }

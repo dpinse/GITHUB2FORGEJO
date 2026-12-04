@@ -26,6 +26,7 @@ setup() {
 	export MIGRATE_FORKS=Yes
 	export PUSH_MIRROR_INTERVAL=8h
 	export PUSH_MIRROR_SYNC_ON_COMMIT=Yes
+	export REPAIR_MIRRORS=No
 }
 
 # ---- STRATEGY validation ----

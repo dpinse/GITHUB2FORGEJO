@@ -27,6 +27,7 @@ migrate_env() {
 	export SORT_DIRECTION=desc
 	export PUSH_MIRROR_INTERVAL=8h
 	export PUSH_MIRROR_SYNC_ON_COMMIT=Yes
+	export REPAIR_MIRRORS=No
 }
 
 # ---- DRY_RUN ----
