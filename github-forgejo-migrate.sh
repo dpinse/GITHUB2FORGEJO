@@ -611,6 +611,23 @@ echo "$all_repos" | jq -c '.[]' | while read -r repo; do
 	if [ "$success" = true ] && [ "$STRATEGY" = "mirror" ] && [ "$MIRROR_DIRECTION" = "push" ]; then
 		if ! $DRY_RUN; then
 			echo -ne "  ${yellow}Setting up push mirror to GitHub...${reset}"
+
+			# Forgejo does not deduplicate push mirrors, and "already exists" above
+			# sets success=true, so without this every re-run adds another one.
+			# If listing fails, skip: a missed mirror is added next run, a duplicate is not removed.
+			if ! existing_mirrors=$(safe_curl -H "Authorization: token $FORGEJO_TOKEN" \
+				"$FORGEJO_URL/api/v1/repos/$FORGEJO_USER/$repo_name/push_mirrors") ||
+				! echo "$existing_mirrors" | jq -e 'type == "array"' >/dev/null; then
+				echo -e " ${red}Could not list existing push mirrors; skipping to avoid a duplicate.${reset}"
+				continue
+			fi
+			# Compare without embedded credentials or a trailing .git.
+			if echo "$existing_mirrors" | jq -e --arg want "${github_repo_url%.git}" \
+				'any(.[]; (.remote_address // "" | sub("^(?<s>https?://)[^/@]*@"; "\(.s)") | sub("\\.git$"; "")) == $want)' >/dev/null; then
+				echo -e " ${green}Already configured.${reset}"
+				continue
+			fi
+
 			push_mirror_payload=$(jq -n \
 				--arg remote_address "$github_repo_url" \
 				--arg remote_username "$GITHUB_USER" \

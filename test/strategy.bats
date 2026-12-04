@@ -79,3 +79,20 @@ migrate_env() {
 	pm_count=$(echo "$push_mirrors" | jq 'length')
 	[ "$pm_count" -ge 1 ]
 }
+
+@test "mirror push: re-running does not add a second push mirror" {
+	forgejo_cleanup_repos
+	migrate_env
+	export STRATEGY=mirror MIRROR_DIRECTION=push
+
+	run bash "$BATS_TEST_DIRNAME/../github-forgejo-migrate.sh"
+	[ "$status" -eq 0 ]
+	repo_name=$(forgejo_first_repo_name)
+	[ -n "$repo_name" ] && [ "$repo_name" != "null" ]
+	[ "$(forgejo_push_mirrors "$repo_name" | jq 'length')" -eq 1 ]
+
+	# Second run takes the "Already exists!" path; Forgejo does not deduplicate.
+	run bash "$BATS_TEST_DIRNAME/../github-forgejo-migrate.sh"
+	[ "$status" -eq 0 ]
+	[ "$(forgejo_push_mirrors "$repo_name" | jq 'length')" -eq 1 ]
+}

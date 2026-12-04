@@ -20,11 +20,7 @@ it would change. It makes no changes and sends no notification.
 way. Still open: watch CI go green on a runner, including `multiarch`, which
 needs QEMU. That happens on the first push.
 
-## 3. Push mirrors duplicate on every re-run
-
-`github-forgejo-migrate.sh` gates the push-mirror block on `success = true`,
-and the `already exists` branch sets that too, so every re-run POSTs another
-push mirror, and Forgejo does not deduplicate them. The fix: `GET /repos/{o}/{r}/push_mirrors` first and skip if the remote address is already present. Test in `strategy.bats` that the count stays at 1 across two runs. Full write-up: Task 1 of `docs/superpowers/plans/2026-08-28-cron-scheduler.md`.
+## 3. ~~Push mirrors duplicate on every re-run~~ (done 2026-12-03)
 
 ## 4. Per-call curl timeouts, and keep tokens out of `ps`
 

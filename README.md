@@ -189,13 +189,6 @@ cron expression that does not parse, rather than running and never firing.
 > Forgejo repositories on a timer. It is allowed, and logged as a warning at
 > every startup. Confirm a run with `DRY_RUN=Yes` first.
 
-> [!WARNING]
-> Do not schedule `MIRROR_DIRECTION=push` yet. Forgejo does not deduplicate push
-> mirrors and the script does not check for an existing one, so every run adds
-> another config pushing the same content to the same place -- once per tick
-> under a schedule. See item 3 in `TODO.md`. Pull mirrors (the default) are
-> unaffected.
-
 Two things the scheduler does **not** do:
 
 - **Force content syncs.** Forgejo's own mirror interval handles that.
