@@ -193,14 +193,14 @@ cron expression that does not parse, rather than running and never firing.
 > Do not schedule `MIRROR_DIRECTION=push` yet. Forgejo does not deduplicate push
 > mirrors and the script does not check for an existing one, so every run adds
 > another config pushing the same content to the same place -- once per tick
-> under a schedule. See item 1 in `TODO.md`. Pull mirrors (the default) are
+> under a schedule. See item 3 in `TODO.md`. Pull mirrors (the default) are
 > unaffected.
 
 Two things the scheduler does **not** do:
 
 - **Force content syncs.** Forgejo's own mirror interval handles that.
 - **Notice a stale token.** A rotated GitHub PAT leaves existing mirrors holding
-  the old one and they fail quietly. See the key-rotation notes in `TODO.md`.
+  the old one and they fail quietly. See item 7 in `TODO.md` and `docs/adr/0001-repair-pull-mirrors-by-re-migration.md`.
 
 ### 3. Automated Development & Testing Environment
 

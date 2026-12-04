@@ -43,3 +43,5 @@
 !docs/superpowers/specs/*.md
 !docs/superpowers/plans/
 !docs/superpowers/plans/*.md
+!docs/adr/
+!docs/adr/*.md
