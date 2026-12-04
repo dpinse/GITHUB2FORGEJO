@@ -34,7 +34,7 @@ migrate_env() {
 	migrate_env
 	export STRATEGY=clone
 
-	run bash "$BATS_TEST_DIRNAME/../github-forgejo-migrate.sh"
+	run_migration
 	[ "$status" -eq 0 ]
 
 	repo_name=$(forgejo_first_repo_name)
@@ -49,7 +49,7 @@ migrate_env() {
 	migrate_env
 	export STRATEGY=mirror MIRROR_DIRECTION=pull
 
-	run bash "$BATS_TEST_DIRNAME/../github-forgejo-migrate.sh"
+	run_migration
 	[ "$status" -eq 0 ]
 
 	repo_name=$(forgejo_first_repo_name)
@@ -64,7 +64,7 @@ migrate_env() {
 	migrate_env
 	export STRATEGY=mirror MIRROR_DIRECTION=push
 
-	run bash "$BATS_TEST_DIRNAME/../github-forgejo-migrate.sh"
+	run_migration
 	[ "$status" -eq 0 ]
 
 	repo_name=$(forgejo_first_repo_name)
@@ -85,14 +85,14 @@ migrate_env() {
 	migrate_env
 	export STRATEGY=mirror MIRROR_DIRECTION=push
 
-	run bash "$BATS_TEST_DIRNAME/../github-forgejo-migrate.sh"
+	run_migration
 	[ "$status" -eq 0 ]
 	repo_name=$(forgejo_first_repo_name)
 	[ -n "$repo_name" ] && [ "$repo_name" != "null" ]
 	[ "$(forgejo_push_mirrors "$repo_name" | jq 'length')" -eq 1 ]
 
 	# Second run takes the "Already exists!" path; Forgejo does not deduplicate.
-	run bash "$BATS_TEST_DIRNAME/../github-forgejo-migrate.sh"
+	run_migration
 	[ "$status" -eq 0 ]
 	[ "$(forgejo_push_mirrors "$repo_name" | jq 'length')" -eq 1 ]
 }

@@ -24,11 +24,10 @@ needs QEMU. That happens on the first push.
 
 ## 4. ~~Per-call curl timeouts, and keep tokens out of `ps`~~ (done 2026-12-03)
 
-## 5. Exit code reflects the whole pass
+## 5. ~~Exit code reflects the whole pass~~ (done 2026-12-03)
 
-The per-repo loop runs in a pipeline subshell, so per-repo failures never reach
-the exit status. A pass must exit non-zero if any repo failed or any broken
-mirror remains after repair.
+Also made `FORCE_SYNC` touch only managed repos (it used to consider every
+repo the token could see, first page only), and made it skip GitHub-disabled repos.
 
 ## 6. Health report
 

@@ -17,19 +17,24 @@ setup() {
 	cat >"$STUB_DIR/curl" <<'STUB'
 #!/bin/bash
 printf '%s\n' "$*" >>"$STUB_LOG"
-data=false url=""
+data=false url="" method=GET
 while [ $# -gt 0 ]; do
 	case "$1" in
 	-H) [[ "$2" == @* ]] && cat "${2#@}" >>"$STUB_HEADERS"; shift ;;
 	--data-binary | -d) data=true; [ "$2" = "@-" ] && cat >/dev/null; shift ;;
+	-X) method="$2"; shift ;;
 	http*) url="$1" ;;
 	esac
 	shift
 done
-case "$url" in
+case "$method $url" in
 *api.github.com/user/repos*page=1*)
-	echo '[{"name":"r1","full_name":"testuser/r1","html_url":"https://github.com/testuser/r1","private":true,"archived":false,"fork":false,"owner":{"login":"testuser"}}]' ;;
+	echo '[{"name":"r1","full_name":"testuser/r1","html_url":"https://github.com/testuser/r1","private":true,"archived":false,"fork":false,"owner":{"login":"testuser"}},{"name":"dmca","full_name":"testuser/dmca","html_url":"https://github.com/testuser/dmca","private":false,"archived":false,"fork":false,"disabled":true,"owner":{"login":"testuser"}}]' ;;
 *api.github.com*) echo '[]' ;;
+DELETE*) echo 204 ;;
+*/user/repos*page=1) echo "${STUB_FORGEJO_REPOS:-[]}" ;;
+*/user/repos*) echo '[]' ;;
+*/repos/migrate) echo "${STUB_MIGRATE_RESPONSE:-{\}}" ;;
 */push_mirrors) $data && echo '{}' || echo '[]' ;;
 *) echo '{}' ;;
 esac
@@ -75,4 +80,39 @@ STUB
 			[[ "$call" =~ --max-time\ [1-9] ]]
 		fi
 	done <"$STUB_LOG"
+}
+
+@test "exit code: a clean pass exits 0" {
+	run bash "$SCRIPT"
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"Pass finished with no failures"* ]]
+}
+
+@test "exit code: one failed repo makes the whole pass exit 1" {
+	export STUB_MIGRATE_RESPONSE='{"message":"boom"}'
+	run bash "$SCRIPT"
+	[ "$status" -eq 1 ]
+	[[ "$output" == *"Pass finished with 1 failure(s)"* ]]
+}
+
+@test "prune: deletes only managed pull mirrors missing from GitHub" {
+	export STUB_FORGEJO_REPOS='[
+	 {"full_name":"testuser/gone","owner":{"login":"testuser"},"mirror":true,"private":false,"original_url":"https://github.com/testuser/gone"},
+	 {"full_name":"testuser/r1","owner":{"login":"testuser"},"mirror":true,"private":false,"original_url":"https://github.com/testuser/r1"},
+	 {"full_name":"testuser/from-gitlab","owner":{"login":"testuser"},"mirror":true,"private":false,"original_url":"https://gitlab.com/testuser/from-gitlab"},
+	 {"full_name":"otherorg/gone2","owner":{"login":"otherorg"},"mirror":true,"private":false,"original_url":"https://github.com/testuser/gone2"},
+	 {"full_name":"testuser/pushed","owner":{"login":"testuser"},"mirror":false,"private":false,"original_url":"https://github.com/testuser/pushed"}]'
+	run bash "$SCRIPT"
+	[ "$status" -eq 0 ]
+	[ "$(grep -c -- '-X DELETE' "$STUB_LOG")" -eq 1 ]
+	grep -q -- '-X DELETE.*/repos/testuser/gone$' "$STUB_LOG"
+}
+
+@test "disabled: a GitHub-disabled repo is skipped, not failed or pruned" {
+	export STUB_FORGEJO_REPOS='[{"full_name":"testuser/dmca","owner":{"login":"testuser"},"mirror":true,"private":false,"original_url":"https://github.com/testuser/dmca"}]'
+	run bash "$SCRIPT"
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"dmca"*"disabled by GitHub"* ]]
+	! grep -q 'clone_addr.*dmca' "$STUB_LOG"
+	! grep -q -- '-X DELETE' "$STUB_LOG"
 }

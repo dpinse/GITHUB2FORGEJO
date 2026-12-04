@@ -34,7 +34,7 @@ migrate_env() {
 	migrate_env
 	export VISIBILITY=public
 
-	run bash "$BATS_TEST_DIRNAME/../github-forgejo-migrate.sh"
+	run_migration
 	[ "$status" -eq 0 ]
 
 	count=$(forgejo_repo_count)
@@ -52,7 +52,7 @@ migrate_env() {
 	migrate_env
 	export VISIBILITY=private
 
-	run bash "$BATS_TEST_DIRNAME/../github-forgejo-migrate.sh"
+	run_migration
 	[ "$status" -eq 0 ]
 
 	count=$(forgejo_repo_count)
@@ -70,7 +70,7 @@ migrate_env() {
 	migrate_env
 	export VISIBILITY=both
 
-	run bash "$BATS_TEST_DIRNAME/../github-forgejo-migrate.sh"
+	run_migration
 	[ "$status" -eq 0 ]
 
 	count=$(forgejo_repo_count)

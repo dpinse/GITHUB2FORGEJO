@@ -84,6 +84,25 @@ forgejo_curl() {
 	safe_curl --max-time 120 -H @<(printf 'Authorization: token %s\n' "$FORGEJO_TOKEN") "$@"
 }
 
+# Function: list the Forgejo repos this tool manages: owned by FORGEJO_USER and
+# migrated from GITHUB_USER's GitHub account. Nothing else on the instance is
+# ever touched -- /user/repos also returns other orgs' repos and mirrors of
+# non-GitHub sources. Output: a JSON array. Returns 1 if Forgejo can't be listed.
+forgejo_managed_repos() {
+	local page batch all="[]"
+	# Stop on an empty page rather than trusting the page size: the instance's
+	# MAX_RESPONSE_ITEMS may be smaller than the limit asked for.
+	for ((page = 1; page <= 1000; page++)); do
+		batch=$(forgejo_curl "$FORGEJO_URL/api/v1/user/repos?limit=50&page=$page") || return 1
+		jq -e 'type == "array"' >/dev/null <<<"$batch" || return 1
+		[ "$(jq length <<<"$batch")" -eq 0 ] && break
+		all=$(jq -s add <<<"$all $batch")
+	done
+	jq --arg owner "$FORGEJO_USER" --arg src "https://github.com/$GITHUB_USER/" '[.[] |
+		select((.owner.login | ascii_downcase) == ($owner | ascii_downcase)) |
+		select(.original_url // "" | ascii_downcase | startswith($src | ascii_downcase))]' <<<"$all"
+}
+
 command_exists bash
 command_exists curl
 command_exists jq
@@ -434,52 +453,7 @@ while true; do
 done
 
 # -------------------------
-# 2. (Optional) Force sync: Delete Forgejo repos that are mirrored but no longer exist on GitHub.
-# -------------------------
-if $FORCE_SYNC; then
-	# Get GitHub repo names into a plain list.
-	github_repo_names=$(echo "$all_repos" | jq -r '.[].name')
-
-	# Fetch Forgejo repos.
-	forgejo_response=$(forgejo_curl "$FORGEJO_URL/api/v1/user/repos") || {
-		echo -e "${red}Failed to fetch Forgejo repositories. Check FORGEJO_URL and network connectivity.${reset}" >&2
-		exit 1
-	}
-
-	# Filter to only those repos created via mirror; if no GitHub token provided, also filter out private repos.
-	if [ -z "$GITHUB_TOKEN" ]; then
-		forgejo_mirrored=$(echo "$forgejo_response" | jq '[.[] | select(.mirror == true and .private == false)]')
-	else
-		forgejo_mirrored=$(echo "$forgejo_response" | jq '[.[] | select(.mirror == true)]')
-	fi
-
-	count_forgejo=$(echo "$forgejo_mirrored" | jq 'length')
-	if [ "$count_forgejo" -gt 0 ]; then
-		# Iterate over each Forgejo mirrored repo.
-		echo "$forgejo_mirrored" | jq -c '.[]' | while read -r repo; do
-			repo_name=$(echo "$repo" | jq -r '.name')
-			full_name=$(echo "$repo" | jq -r '.full_name')
-			# If this repo name is not present in the GitHub repos list, delete it.
-			if ! echo "$github_repo_names" | grep -Fxq "$repo_name"; then
-				if ! $DRY_RUN; then
-					echo -ne "${red}Deleting ${yellow}$FORGEJO_URL/$full_name${red} because the mirror source doesn't exist on GitHub anymore...${reset}"
-					if ! delete_response=$(forgejo_curl -w "%{http_code}" -o /dev/null -X DELETE "$FORGEJO_URL/api/v1/repos/$full_name"); then
-						echo -e " ${red}Failed (network error).${reset}"
-					elif [ "$delete_response" -ge 200 ] && [ "$delete_response" -lt 300 ]; then
-						echo -e " ${green}Success!${reset}"
-					else
-						echo -e " ${red}Failed (HTTP $delete_response).${reset}"
-					fi
-				else
-					echo -e "${cyan}[DRY RUN] Would delete: $FORGEJO_URL/$full_name${reset}"
-				fi
-			fi
-		done
-	fi
-fi
-
-# -------------------------
-# 3. Migrate each GitHub repository to Forgejo.
+# 2. Migrate each GitHub repository to Forgejo.
 # -------------------------
 repo_count=$(echo "$all_repos" | jq 'length')
 if [ "$repo_count" -eq 0 ]; then
@@ -487,8 +461,12 @@ if [ "$repo_count" -eq 0 ]; then
 	exit 0
 fi
 
-# Process each GitHub repo
-echo "$all_repos" | jq -c '.[]' | while read -r repo; do
+# Counts everything that went wrong in this pass; non-zero makes the exit code 1.
+failures=0
+
+# Process each GitHub repo. Reading from fd 3 rather than a pipe keeps the loop
+# in this shell, so $failures survives it, and nothing inside can eat its input.
+while read -r repo <&3; do
 	repo_name=$(echo "$repo" | jq -r '.name')
 	html_url=$(echo "$repo" | jq -r '.html_url')
 	private_flag=$(echo "$repo" | jq -r '.private')
@@ -499,6 +477,14 @@ echo "$all_repos" | jq -c '.[]' | while read -r repo; do
 	# Skip forked repos if MIGRATE_FORKS is false
 	if [ "$fork_flag" = "true" ] && [ "$MIGRATE_FORKS" = false ]; then
 		echo -e "${yellow}Skipping fork: ${white}$repo_name${reset}"
+		continue
+	fi
+
+	# GitHub-disabled repos (e.g. DMCA takedowns) can never be cloned. Not a
+	# failure, or every scheduled pass would fail forever. They stay in the
+	# GitHub name list, so prune keeps any copy Forgejo already has.
+	if [ "$(echo "$repo" | jq -r '.disabled // false')" = "true" ]; then
+		echo -e "${yellow}Skipping ${white}$repo_name${yellow}: disabled by GitHub.${reset}"
 		continue
 	fi
 
@@ -544,6 +530,7 @@ echo "$all_repos" | jq -c '.[]' | while read -r repo; do
 	if [ "$private_flag" = "true" ]; then
 		if [ -z "$GITHUB_TOKEN" ]; then
 			echo -e " ${red}Error: Private repo but no GitHub token provided!${reset}"
+			failures=$((failures + 1))
 			continue
 		fi
 	fi
@@ -575,6 +562,7 @@ echo "$all_repos" | jq -c '.[]' | while read -r repo; do
 		# Send the POST request to the Forgejo migration endpoint.
 		response=$(forgejo_curl --max-time 0 -H "Content-Type: application/json" --data-binary @- "$FORGEJO_URL/api/v1/repos/migrate" <<<"$payload") || {
 			echo -e " ${red}Migration request failed.${reset}"
+			failures=$((failures + 1))
 			continue
 		}
 		error_message=$(echo "$response" | jq -r '.message // empty')
@@ -585,6 +573,7 @@ echo "$all_repos" | jq -c '.[]' | while read -r repo; do
 			success=true
 		elif [ -n "$error_message" ]; then
 			echo -e " ${red}Unknown error: $error_message${reset}"
+			failures=$((failures + 1))
 		else
 			echo -e " ${green}Success!${reset}"
 			success=true
@@ -605,10 +594,12 @@ echo "$all_repos" | jq -c '.[]' | while read -r repo; do
 				patch_payload='{"archived": true}'
 				if ! patch_response=$(forgejo_curl -X PATCH -H "Content-Type: application/json" -d "$patch_payload" "$FORGEJO_URL/api/v1/repos/$FORGEJO_USER/$repo_name"); then
 					echo -e " ${red}Archive request failed.${reset}"
+					failures=$((failures + 1))
 				else
 					patch_error=$(echo "$patch_response" | jq -r '.message // empty')
 					if [ -n "$patch_error" ]; then
 						echo -e " ${red}Error: $patch_error${reset}"
+						failures=$((failures + 1))
 					else
 						echo -e " ${green}Done!${reset}"
 					fi
@@ -631,6 +622,7 @@ echo "$all_repos" | jq -c '.[]' | while read -r repo; do
 				"$FORGEJO_URL/api/v1/repos/$FORGEJO_USER/$repo_name/push_mirrors") ||
 				! echo "$existing_mirrors" | jq -e 'type == "array"' >/dev/null; then
 				echo -e " ${red}Could not list existing push mirrors; skipping to avoid a duplicate.${reset}"
+				failures=$((failures + 1))
 				continue
 			fi
 			# Compare without embedded credentials or a trailing .git.
@@ -649,11 +641,13 @@ echo "$all_repos" | jq -c '.[]' | while read -r repo; do
 
 			push_mirror_response=$(forgejo_curl -H "Content-Type: application/json" --data-binary @- "$FORGEJO_URL/api/v1/repos/$FORGEJO_USER/$repo_name/push_mirrors" <<<"$push_mirror_payload") || {
 				echo -e " ${red}Push mirror request failed.${reset}"
+				failures=$((failures + 1))
 				continue
 			}
 			push_mirror_error=$(echo "$push_mirror_response" | jq -r '.message // empty')
 			if [ -n "$push_mirror_error" ]; then
 				echo -e " ${red}Error: $push_mirror_error${reset}"
+				failures=$((failures + 1))
 			else
 				echo -e " ${green}Done!${reset}"
 			fi
@@ -661,4 +655,48 @@ echo "$all_repos" | jq -c '.[]' | while read -r repo; do
 			echo -e " ${cyan}[DRY RUN] Would set up push mirror: $repo_name → $github_repo_url${reset}"
 		fi
 	fi
-done
+done 3< <(jq -c '.[]' <<<"$all_repos")
+
+# -------------------------
+# 3. (Optional) Prune: delete pull mirrors whose GitHub source no longer exists.
+# -------------------------
+# Runs after migration and only over managed repos (see forgejo_managed_repos).
+# The early exit above for an empty GitHub listing also keeps a token that
+# suddenly sees nothing from wiping every mirror.
+if $FORCE_SYNC; then
+	if ! managed=$(forgejo_managed_repos); then
+		echo -e "${red}Failed to list Forgejo repositories; skipping prune.${reset}"
+		failures=$((failures + 1))
+	else
+		github_repo_names=$(echo "$all_repos" | jq -r '.[].name')
+		# Without a token GitHub hides private repos, so they are never pruned.
+		while read -r full_name <&3; do
+			if echo "$github_repo_names" | grep -Fxq "${full_name#*/}"; then
+				continue
+			fi
+			if $DRY_RUN; then
+				echo -e "${cyan}[DRY RUN] Would delete: $FORGEJO_URL/$full_name${reset}"
+				continue
+			fi
+			echo -ne "${red}Deleting ${yellow}$FORGEJO_URL/$full_name${red} because the mirror source doesn't exist on GitHub anymore...${reset}"
+			if ! delete_response=$(forgejo_curl -w "%{http_code}" -o /dev/null -X DELETE "$FORGEJO_URL/api/v1/repos/$full_name"); then
+				echo -e " ${red}Failed (network error).${reset}"
+				failures=$((failures + 1))
+			elif [ "$delete_response" -ge 200 ] && [ "$delete_response" -lt 300 ]; then
+				echo -e " ${green}Success!${reset}"
+			else
+				echo -e " ${red}Failed (HTTP $delete_response).${reset}"
+				failures=$((failures + 1))
+			fi
+		done 3< <(jq -r '.[] | select(.mirror and (env.GITHUB_TOKEN != "" or .private == false)) | .full_name' <<<"$managed")
+	fi
+fi
+
+# -------------------------
+# 4. Report.
+# -------------------------
+if [ "$failures" -gt 0 ]; then
+	echo -e "${red}Pass finished with $failures failure(s); see the errors above.${reset}"
+	exit 1
+fi
+echo -e "${green}Pass finished with no failures.${reset}"

@@ -78,16 +78,6 @@ setup() {
 	[[ "$output" == *"exit 3"* ]]
 }
 
-@test "runner: explains what the exit code covers only when it failed" {
-	export MIGRATE_BIN="$STUBS/migrate-fail"
-	run bash "$RUNNER"
-	[[ "$output" == *"per-repo failures appear above"* ]]
-
-	export MIGRATE_BIN="$STUBS/migrate"
-	run bash "$RUNNER"
-	[[ "$output" != *"per-repo failures appear above"* ]]
-}
-
 @test "runner: forces TERM=dumb so logs carry no escape sequences" {
 	cat >"$STUBS/migrate-term" <<-'STUB'
 		#!/bin/bash

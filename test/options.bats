@@ -36,7 +36,7 @@ migrate_env() {
 	migrate_env
 	export DRY_RUN=Yes
 
-	run bash "$BATS_TEST_DIRNAME/../github-forgejo-migrate.sh"
+	run_migration
 	[ "$status" -eq 0 ]
 	[[ "$output" == *"[DRY RUN]"* ]]
 
@@ -61,7 +61,7 @@ migrated_github_forks() {
 	migrate_env
 	export MIGRATE_FORKS=No
 
-	run bash "$BATS_TEST_DIRNAME/../github-forgejo-migrate.sh"
+	run_migration
 	[ "$status" -eq 0 ]
 
 	# No GitHub fork should have arrived
@@ -73,7 +73,9 @@ migrated_github_forks() {
 	migrate_env
 	export MIGRATE_FORKS=Yes
 
-	run bash "$BATS_TEST_DIRNAME/../github-forgejo-migrate.sh"
+	run_migration
+	# Exit 0 although this account has GitHub-disabled (DMCA) forks: those
+	# are skipped, not failed.
 	[ "$status" -eq 0 ]
 
 	# At least one GitHub fork should have arrived
@@ -87,7 +89,7 @@ migrated_github_forks() {
 	migrate_env
 	export MIGRATE_ARCHIVE_STATUS=Yes
 
-	run bash "$BATS_TEST_DIRNAME/../github-forgejo-migrate.sh"
+	run_migration
 	[ "$status" -eq 0 ]
 
 	# Each migrated repo's archived flag must match GitHub
@@ -105,7 +107,7 @@ migrated_github_forks() {
 	migrate_env
 	export SORT=pushed SORT_DIRECTION=desc
 
-	run bash "$BATS_TEST_DIRNAME/../github-forgejo-migrate.sh"
+	run_migration
 	[ "$status" -eq 0 ]
 
 	# Get the order GitHub returns for pushed+desc
@@ -131,17 +133,31 @@ migrated_github_forks() {
 
 # ---- FORCE_SYNC ----
 
-@test "force sync: deletes Forgejo repos that don't exist on GitHub" {
-	# Seed a fake repo on Forgejo that has no GitHub counterpart
-	forgejo_create_repo "force-sync-test-repo-not-on-github" false "test"
+@test "force sync: deletes managed mirrors that no longer exist on GitHub" {
+	# A mirror whose source is under GITHUB_USER (so the tool manages it) but
+	# whose name has no GitHub counterpart -- what a GitHub deletion leaves.
+	source=$(curl -sS --max-time 30 "https://api.github.com/users/$GITHUB_USER/repos?type=owner&per_page=100" |
+		jq -r 'first(.[] | select(.fork | not)) | .html_url')
+	forgejo_create_repo "force-sync-test-repo-not-on-github" false "test" "$source"
 	forgejo_repo_exists "force-sync-test-repo-not-on-github"
 
 	migrate_env
 	export FORCE_SYNC=Yes
 
-	run bash "$BATS_TEST_DIRNAME/../github-forgejo-migrate.sh"
+	run_migration
 	[ "$status" -eq 0 ]
 
-	# The fake repo must have been deleted
 	! forgejo_repo_exists "force-sync-test-repo-not-on-github"
+}
+
+@test "force sync: never deletes mirrors of another account's repos" {
+	forgejo_cleanup_repos
+	forgejo_create_repo "not-managed-by-this-tool" false "test" # octocat/Hello-World
+	migrate_env
+	export FORCE_SYNC=Yes
+
+	run_migration
+	[ "$status" -eq 0 ]
+
+	forgejo_repo_exists "not-managed-by-this-tool"
 }

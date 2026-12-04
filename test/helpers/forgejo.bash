@@ -160,17 +160,18 @@ forgejo_repo_exists() {
 #
 # Creates the repo as a pull mirror of a tiny upstream rather than as an empty
 # repo, because FORCE_SYNC only considers repos where .mirror == true — a plain
-# repo is invisible to the code path the force-sync test exercises.
+# repo is invisible to the code path the force-sync test exercises. The optional
+# fourth argument overrides the upstream URL.
 forgejo_create_repo() {
 	forgejo_load_env
-	local name="$1" private="${2:-false}" description="${3:-}" payload
+	local name="$1" private="${2:-false}" description="${3:-}" source="${4:-$FORGEJO_TEST_MIRROR_SOURCE}" payload
 	case "$private" in
 	true | false) ;;
 	*) private=false ;;
 	esac
 
 	payload="$(jq -n \
-		--arg addr "$FORGEJO_TEST_MIRROR_SOURCE" \
+		--arg addr "$source" \
 		--arg owner "$FORGEJO_USER" \
 		--arg repo "$name" \
 		--arg desc "$description" \
@@ -192,4 +193,11 @@ forgejo_cleanup_repos() {
 			_forgejo_api DELETE "/repos/$FORGEJO_USER/$name" >/dev/null
 		done <<<"$names"
 	done
+}
+
+# Run the migration script under bats' `run`, then echo its output with tokens
+# redacted: bats shows a failing test's stdout, but never `run`'s captured output.
+run_migration() {
+	run bash "$BATS_TEST_DIRNAME/../github-forgejo-migrate.sh"
+	sed -E 's/(github_pat_|ghp_)[A-Za-z0-9_]+/[REDACTED]/g' <<<"$output"
 }

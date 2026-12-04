@@ -27,6 +27,10 @@ A Forgejo repo that pushes its changes to GitHub; Forgejo is the source of truth
 A one-time copy of a GitHub repo with no ongoing link to its source.
 _Avoid_: migration, import
 
+**Managed repo**:
+A Forgejo repo that this tool considers its own: owned by the configured Forgejo owner and migrated from the configured GitHub account. Anything else on the instance is never changed or deleted.
+_Avoid_: our repos, migrated repos
+
 **Mirror credential**:
 The GitHub token Forgejo stored for a mirror when the mirror was created. It is separate from the token the tool currently has configured.
 _Avoid_: auth, key, password

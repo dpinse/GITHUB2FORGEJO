@@ -68,7 +68,7 @@ variables:
 | `MIRROR_DIRECTION`       | When `mirror`: `pull` (GitHub→Forgejo, default) or `push` (Forgejo→GitHub)        |
 | `PUSH_MIRROR_INTERVAL`   | Push mirror sync interval, e.g. `8h`, `1h` (default: `8h`). Push mirrors only    |
 | `PUSH_MIRROR_SYNC_ON_COMMIT` | Sync push mirror on every commit (default: `Yes`). Push mirrors only          |
-| `FORCE_SYNC`             | Set to `Yes` to delete Forgejo repos that no longer exist on GitHub               |
+| `FORCE_SYNC`             | Set to `Yes` to delete pull mirrors whose GitHub source no longer exists (managed repos only, see below) |
 | `MIGRATE_ARCHIVE_STATUS` | Set to `Yes` (default) to transfer the archived status of repositories            |
 | `MIGRATE_FORKS`          | Set to `No` to skip fork repositories during migration (default: `Yes`)           |
 | `VISIBILITY`             | Filter by visibility: `private`, `public`, or `both` (default: `both`)            |
@@ -174,10 +174,8 @@ then follows the schedule. Each run is bracketed in the log:
 ```
 
 A failed run is logged and the schedule continues, so a transient GitHub outage
-does not take the scheduler down. Read that exit code narrowly: the migration
-script has no `set -e` and its per-repo loop runs in a subshell, so the code
-covers validation and the initial GitHub fetch, **not** individual repositories.
-Per-repo failures appear as text above the closing line.
+does not take the scheduler down. The exit code covers the whole pass: it is
+non-zero if any repository failed, and the errors appear above the closing line.
 
 Scheduled mode cannot prompt, so it refuses to start unless `GITHUB_USER`,
 `FORGEJO_URL`, `FORGEJO_USER` and `FORGEJO_TOKEN` are all set (plus
@@ -336,14 +334,19 @@ token**.
    or an Organization (can be overridden via `GITHUB_IS_ORG`).
 2. **Repository Discovery**: Fetches all repositories (or specific ones if using
    a restricted token) belonging to the target account.
-3. **Cleanup (Optional)**: Deletes any Forgejo mirrored repositories that no
-   longer have a source on GitHub.
-4. **Migration**: Migrates each repository to Forgejo using the selected
-   strategy (`mirror` or `clone`).
-5. **Archive Status (Optional)**: If enabled, ensures repositories archived on
+3. **Migration**: Migrates each repository to Forgejo using the selected
+   strategy (`mirror` or `clone`). Repos GitHub has disabled (e.g. DMCA
+   takedowns) cannot be cloned and are skipped with a note, not failed.
+4. **Archive Status (Optional)**: If enabled, ensures repositories archived on
    GitHub are also archived (read-only) on Forgejo after migration.
    - **Note**: This currently only applies to the `clone` strategy. Forgejo
      mirrors cannot be manually archived via the API.
+5. **Prune (Optional, `FORCE_SYNC`)**: Deletes pull mirrors whose GitHub source
+   no longer exists. Only **managed repos** are considered: owned by
+   `FORGEJO_USER` and migrated from `github.com/GITHUB_USER/`. Mirrors of other
+   sources, and repos of other owners the token can see, are never touched. An
+   empty GitHub listing skips pruning entirely.
+6. **Exit code**: non-zero if anything in the pass failed.
 
 ## FAQ
 

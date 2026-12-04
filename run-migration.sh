@@ -31,14 +31,6 @@ printf '===== migration run finished %s (exit %d, %ds) =====\n' \
 	"$status" \
 	"$(($(date -u '+%s') - start_epoch))"
 
-# Said only on failure, and said explicitly, because the code is easy to
-# over-read: the migration script has no `set -e` and its per-repo loop runs
-# in a pipeline subshell, so this status reflects validation and the initial
-# GitHub fetch — not individual repositories.
-if [ "$status" -ne 0 ]; then
-	printf 'note: this exit code covers validation and the initial GitHub fetch; per-repo failures appear above as text.\n'
-fi
-
 # Passed through on purpose: supercronic logs a non-zero job and carries on
 # scheduling, which is exactly the behaviour wanted here.
 exit "$status"
