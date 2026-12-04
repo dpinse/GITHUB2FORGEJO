@@ -334,14 +334,18 @@ token**.
    or an Organization (can be overridden via `GITHUB_IS_ORG`).
 2. **Repository Discovery**: Fetches all repositories (or specific ones if using
    a restricted token) belonging to the target account.
-3. **Migration**: Migrates each repository to Forgejo using the selected
+3. **Renames**: A repo renamed on GitHub is renamed on Forgejo too, instead of
+   arriving as a new repo beside the old one. GitHub still answers the old
+   name with a redirect, so nothing needs storing. Only renames within the
+   account are followed; a repo transferred to another owner counts as gone.
+4. **Migration**: Migrates each repository to Forgejo using the selected
    strategy (`mirror` or `clone`). Repos GitHub has disabled (e.g. DMCA
    takedowns) cannot be cloned and are skipped with a note, not failed.
-4. **Archive Status (Optional)**: If enabled, ensures repositories archived on
+5. **Archive Status (Optional)**: If enabled, ensures repositories archived on
    GitHub are also archived (read-only) on Forgejo after migration.
    - **Note**: This currently only applies to the `clone` strategy. Forgejo
      mirrors cannot be manually archived via the API.
-5. **Health check**: Reports every **broken mirror** at the end of the pass.
+6. **Health check**: Reports every **broken mirror** at the end of the pass.
    - A pull mirror is broken when its default branch is behind GitHub's even
      though GitHub's last push is older than two sync intervals. Forgejo records
      no error for a failed pull sync, so content is the only reliable signal;
@@ -349,7 +353,7 @@ token**.
    - A push mirror is broken when Forgejo recorded a `last_error` for it.
    - A revoked or rotated GitHub token is the usual cause: Forgejo keeps the
      token it was given when the mirror was created.
-6. **Repair (Optional, `REPAIR_MIRRORS`)**: Fixes broken mirrors with the
+7. **Repair (Optional, `REPAIR_MIRRORS`)**: Fixes broken mirrors with the
    current `GITHUB_TOKEN`, so after revoking or rotating a token you update
    `.env` and let the next pass repair everything.
    - Forgejo has no API to change a pull mirror's stored token, so a pull
@@ -362,12 +366,12 @@ token**.
    - Nothing is repaired unless the current token can read the repo on GitHub.
    - If the final rename ever fails, the repaired copy is left at
      `<name>.repair` and the error says so; prune never deletes it.
-7. **Prune (Optional, `FORCE_SYNC`)**: Deletes pull mirrors whose GitHub source
+8. **Prune (Optional, `FORCE_SYNC`)**: Deletes pull mirrors whose GitHub source
    no longer exists. Only **managed repos** are considered: owned by
    `FORGEJO_USER` and migrated from `github.com/GITHUB_USER/`. Mirrors of other
    sources, and repos of other owners the token can see, are never touched. An
    empty GitHub listing skips pruning entirely.
-8. **Exit code**: non-zero if anything in the pass failed or any mirror is
+9. **Exit code**: non-zero if anything in the pass failed or any mirror is
    still broken.
 
 ## FAQ

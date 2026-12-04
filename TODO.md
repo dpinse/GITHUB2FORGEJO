@@ -33,10 +33,7 @@ repo the token could see, first page only), and made it skip GitHub-disabled rep
 
 ## 7. ~~Repair (`REPAIR_MIRRORS=Yes`)~~ (done 2026-12-03)
 
-## 8. Follow GitHub renames
-
-For a Forgejo mirror whose name no longer exists on GitHub, request its
-`original_url` from the GitHub API. GitHub redirects a renamed repo to its new name, so the tool can rename the Forgejo repo in place with `PATCH /repos/{o}/{r}`. Nothing is stored. Git fetches through the old URL keep working because GitHub redirects them as well.
+## 8. ~~Follow GitHub renames~~ (done 2026-12-03)
 
 ## 9. Notifications
 

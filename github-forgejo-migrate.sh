@@ -494,9 +494,6 @@ while true; do
 	page=$((page + 1))
 done
 
-# -------------------------
-# 2. Migrate each GitHub repository to Forgejo.
-# -------------------------
 repo_count=$(echo "$all_repos" | jq 'length')
 if [ "$repo_count" -eq 0 ]; then
 	echo "No repositories found for user $GITHUB_USER."
@@ -505,6 +502,53 @@ fi
 
 # Counts everything that went wrong in this pass; non-zero makes the exit code 1.
 failures=0
+
+# -------------------------
+# 2. Follow GitHub renames.
+# -------------------------
+# Matching is by name, so a repo renamed on GitHub would arrive as a new repo
+# beside the old one. GitHub still answers the old name, redirecting to the
+# repo's current one, so a managed repo whose name has left GitHub's list is
+# renamed on Forgejo to match. Nothing needs storing. A repo moved to another
+# owner is not followed: it is gone from this account. Git fetches through the
+# old URL keep working, since GitHub redirects those too.
+if ! managed=$(forgejo_managed_repos); then
+	echo -e "${red}Failed to list Forgejo repositories; skipping rename detection.${reset}"
+	failures=$((failures + 1))
+	managed="[]"
+fi
+github_repo_names=$(echo "$all_repos" | jq -r '.[].name')
+while read -r old_name <&3; do
+	if grep -Fxq "$old_name" <<<"$github_repo_names"; then
+		continue
+	fi
+	new_name=$(github_curl -L "https://api.github.com/repos/$GITHUB_USER/$old_name" |
+		jq -r --arg u "$GITHUB_USER" 'select((.owner.login // "" | ascii_downcase) == ($u | ascii_downcase)) | .name // empty' 2>/dev/null)
+	# Only follow a rename to a repo this pass is about to migrate.
+	if [ -z "$new_name" ] || [ "$new_name" = "$old_name" ] || ! grep -Fxq "$new_name" <<<"$github_repo_names"; then
+		continue
+	fi
+	if jq -e --arg n "$new_name" 'any(.[]; .name == $n)' <<<"$managed" >/dev/null; then
+		echo -e "${yellow}Not renaming $FORGEJO_USER/$old_name to $new_name: Forgejo already has both.${reset}"
+		continue
+	fi
+	if $DRY_RUN; then
+		echo -e "${cyan}[DRY RUN] Would rename $FORGEJO_USER/$old_name to $new_name (renamed on GitHub)${reset}"
+		continue
+	fi
+	echo -ne "${blue}Renaming ${white}$FORGEJO_USER/$old_name${blue} to ${white}$new_name${blue} (renamed on GitHub)...${reset}"
+	if ! response=$(forgejo_curl -X PATCH -H "Content-Type: application/json" -d "$(jq -nc --arg n "$new_name" '{name: $n}')" \
+		"$FORGEJO_URL/api/v1/repos/$FORGEJO_USER/$old_name") || [ -n "$(jq -r '.message // empty' <<<"$response")" ]; then
+		echo -e " ${red}Failed: $(jq -r '.message // "request failed"' <<<"$response" 2>/dev/null)${reset}"
+		failures=$((failures + 1))
+	else
+		echo -e " ${green}Done.${reset}"
+	fi
+done 3< <(jq -r '.[].name | select(endswith(".repair") | not)' <<<"$managed")
+
+# -------------------------
+# 3. Migrate each GitHub repository to Forgejo.
+# -------------------------
 
 # Process each GitHub repo. Reading from fd 3 rather than a pipe keeps the loop
 # in this shell, so $failures survives it, and nothing inside can eat its input.
@@ -692,7 +736,7 @@ if ! managed=$(forgejo_managed_repos); then
 fi
 
 # -------------------------
-# 3. Health check: find broken mirrors.
+# 4. Health check: find broken mirrors.
 # -------------------------
 # One entry per broken mirror, in parallel arrays. broken_remote is the push
 # mirror's remote name, empty for a pull mirror.
@@ -744,7 +788,7 @@ while read -r full_name <&3; do
 done 3< <(jq -r '.[] | select(.mirror | not) | .full_name' <<<"${managed:-[]}")
 
 # -------------------------
-# 4. (Optional) Repair broken mirrors with the current GitHub token.
+# 5. (Optional) Repair broken mirrors with the current GitHub token.
 # -------------------------
 # See docs/adr/0001. Forgejo has no API to change a pull mirror's credential,
 # so a pull mirror is re-migrated: into <name>.repair first, and the broken one
@@ -822,13 +866,12 @@ for i in "${repaired[@]}"; do
 done
 
 # -------------------------
-# 5. (Optional) Prune: delete pull mirrors whose GitHub source no longer exists.
+# 6. (Optional) Prune: delete pull mirrors whose GitHub source no longer exists.
 # -------------------------
 # The early exit above for an empty GitHub listing also keeps a token that
 # suddenly sees nothing from wiping every mirror. A <name>.repair repo is never
 # pruned: if a repair's final rename failed, it is the only good copy.
 if $FORCE_SYNC && [ -n "$managed" ]; then
-	github_repo_names=$(echo "$all_repos" | jq -r '.[].name')
 	# Without a token GitHub hides private repos, so they are never pruned.
 	while read -r full_name <&3; do
 		if echo "$github_repo_names" | grep -Fxq "${full_name#*/}"; then
@@ -853,7 +896,7 @@ if $FORCE_SYNC && [ -n "$managed" ]; then
 fi
 
 # -------------------------
-# 6. Report.
+# 7. Report.
 # -------------------------
 if [ "${#repaired[@]}" -gt 0 ]; then
 	echo -e "${green}Repaired ${#repaired[@]} mirror(s).${reset}"

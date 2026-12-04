@@ -58,6 +58,7 @@ STUB
 	chmod +x "$STUB_DIR/curl" "$STUB_DIR/git"
 	export PATH="$STUB_DIR:$PATH"
 
+	export TERM=dumb # plain output, as under the scheduler
 	export GITHUB_USER=testuser GITHUB_IS_ORG=No
 	export GITHUB_TOKEN=$SECRET_GH FORGEJO_TOKEN=$SECRET_FJ
 	export FORGEJO_URL=http://forgejo.invalid FORGEJO_USER=testuser
@@ -230,4 +231,44 @@ PULL_R1='[{"name":"r1","full_name":"testuser/r1","owner":{"login":"testuser"},"m
 	export STUB_FORGEJO_REPOS='[{"name":"r1.repair","full_name":"testuser/r1.repair","owner":{"login":"testuser"},"mirror":true,"private":false,"original_url":"https://github.com/testuser/r1"}]'
 	run bash "$SCRIPT"
 	! grep -q -- '-X DELETE' "$STUB_LOG"
+}
+
+# ---- Renames ----
+
+OLD_NAME_MIRROR='[{"name":"old-name","full_name":"testuser/old-name","owner":{"login":"testuser"},"mirror":true,"private":false,"original_url":"https://github.com/testuser/old-name"}]'
+
+@test "rename: a repo renamed on GitHub is renamed on Forgejo, not migrated twice" {
+	export STUB_FORGEJO_REPOS=$OLD_NAME_MIRROR FORCE_SYNC=No
+	export STUB_GH_REPO='{"id":1,"name":"r1","owner":{"login":"testuser"}}'
+	run bash "$SCRIPT"
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"Renaming testuser/old-name to r1"* ]]
+	grep -q -- '-L .*api.github.com/repos/testuser/old-name' "$STUB_LOG"
+	grep -q -- '-X PATCH.*{"name":"r1"}.*/repos/testuser/old-name$' "$STUB_LOG"
+	# The rename happens before migration, so r1 is then found, not duplicated.
+	[ "$(grep -n -- '-X PATCH' "$STUB_LOG" | cut -d: -f1)" -lt "$(grep -n 'repos/migrate' "$STUB_LOG" | head -1 | cut -d: -f1)" ]
+}
+
+@test "rename: a repo transferred to another owner is not followed" {
+	export STUB_FORGEJO_REPOS=$OLD_NAME_MIRROR FORCE_SYNC=No
+	export STUB_GH_REPO='{"id":1,"name":"r1","owner":{"login":"someone-else"}}'
+	run bash "$SCRIPT"
+	! grep -q -- '-X PATCH' "$STUB_LOG"
+}
+
+@test "rename: not done when Forgejo already has the new name" {
+	export STUB_FORGEJO_REPOS='[{"name":"old-name","full_name":"testuser/old-name","owner":{"login":"testuser"},"mirror":true,"private":false,"original_url":"https://github.com/testuser/old-name"},
+	 {"name":"r1","full_name":"testuser/r1","owner":{"login":"testuser"},"mirror":true,"private":false,"original_url":"https://github.com/testuser/r1"}]'
+	export STUB_GH_REPO='{"id":1,"name":"r1","owner":{"login":"testuser"}}' FORCE_SYNC=No
+	run bash "$SCRIPT"
+	[[ "$output" == *"Forgejo already has both"* ]]
+	! grep -q -- '-X PATCH' "$STUB_LOG"
+}
+
+@test "rename: dry run only says what it would rename" {
+	export STUB_FORGEJO_REPOS=$OLD_NAME_MIRROR FORCE_SYNC=No DRY_RUN=Yes
+	export STUB_GH_REPO='{"id":1,"name":"r1","owner":{"login":"testuser"}}'
+	run bash "$SCRIPT"
+	[[ "$output" == *"[DRY RUN] Would rename testuser/old-name to r1"* ]]
+	! grep -q -- '-X PATCH' "$STUB_LOG"
 }
