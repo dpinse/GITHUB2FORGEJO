@@ -14,9 +14,11 @@ it would change. It makes no changes and sends no notification.
 
 ## 1. ~~Merge `feature/cron-scheduler`~~ (done 2026-12-03)
 
-## 2. Get the E2E suites green
+## 2. ~~Get the E2E suites green~~ (done 2026-12-03)
 
-These have never run. They need `bats`, `jq`, a `GITHUB_TOKEN`, and a test account with at least one public, one private, one forked and one archived repo. Choose fixtures with `git ls-remote <url> | wc -l` in mind: a heavily forked repo hangs the suite instead of failing it. Also confirm that CI goes green on a runner, including the `multiarch` job, which needs QEMU.
+12/12 passing against Forgejo 15 on Fedora aarch64; four test bugs fixed on the
+way. Still open: watch CI go green on a runner, including `multiarch`, which
+needs QEMU. That happens on the first push.
 
 ## 3. Push mirrors duplicate on every re-run
 
@@ -24,7 +26,13 @@ These have never run. They need `bats`, `jq`, a `GITHUB_TOKEN`, and a test accou
 and the `already exists` branch sets that too, so every re-run POSTs another
 push mirror, and Forgejo does not deduplicate them. The fix: `GET /repos/{o}/{r}/push_mirrors` first and skip if the remote address is already present. Test in `strategy.bats` that the count stays at 1 across two runs. Full write-up: Task 1 of `docs/superpowers/plans/2026-08-28-cron-scheduler.md`.
 
-## 4. Per-call curl timeouts
+## 4. Per-call curl timeouts, and keep tokens out of `ps`
+
+`safe_curl` passes `Authorization:` headers, and the migrate payload's
+`auth_token`, on curl's command line. Any local user can read them with `ps`;
+this was observed during the E2E run on 2026-12-03. Feed both through stdin
+(`-H @-`, `-d @-`) or a curl `--config` read from stdin instead.
+
 
 `--connect-timeout 30` covers a stalled connection, but not a server that
 accepts the connection and then goes silent. A global `--max-time` would

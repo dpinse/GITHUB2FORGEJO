@@ -3,8 +3,8 @@
 #
 # Sourced by each .bats file:
 #
-#   setup_file()    { source "$BATS_TEST_DIRNAME/helpers/forgejo.bash"; forgejo_start; }
-#   teardown_file() { source "$BATS_TEST_DIRNAME/helpers/forgejo.bash"; forgejo_stop; }
+#   source "$BATS_TEST_DIRNAME/helpers/forgejo.bash"   # top level, not in setup_file
+#   setup_file() { forgejo_start; }  teardown_file() { forgejo_stop; }
 #
 # forgejo_start exports FORGEJO_URL, FORGEJO_USER and FORGEJO_TOKEN — everything
 # the migration script needs to target the instance.
@@ -184,9 +184,12 @@ forgejo_create_repo() {
 # Delete every repo owned by the test user, leaving a clean slate.
 forgejo_cleanup_repos() {
 	forgejo_load_env
-	local name
-	while IFS= read -r name; do
-		[ -n "$name" ] || continue
-		_forgejo_api DELETE "/repos/$FORGEJO_USER/$name" >/dev/null
-	done < <(forgejo_repo_names)
+	local name names round=0
+	# Loop: Forgejo caps a page at 50 repos, so one listing can miss some.
+	# The round cap stops a repo that refuses deletion from looping forever.
+	while names=$(forgejo_repo_names) && [ -n "$names" ] && [ $((round += 1)) -le 10 ]; do
+		while IFS= read -r name; do
+			_forgejo_api DELETE "/repos/$FORGEJO_USER/$name" >/dev/null
+		done <<<"$names"
+	done
 }

@@ -4,13 +4,14 @@
 # Requires: GITHUB_USER, GITHUB_TOKEN, Docker
 # Assumes: test user has public repos, forked repos, and archived repos
 
+# Top level, not setup_file: functions defined there do not reach the tests.
+source "$BATS_TEST_DIRNAME/helpers/forgejo.bash"
+
 setup_file() {
-	source "$BATS_TEST_DIRNAME/helpers/forgejo.bash"
 	forgejo_start
 }
 
 teardown_file() {
-	source "$BATS_TEST_DIRNAME/helpers/forgejo.bash"
 	forgejo_stop
 }
 
@@ -45,6 +46,16 @@ migrate_env() {
 
 # ---- MIGRATE_FORKS ----
 
+# Forgejo's .fork only means "forked inside Forgejo" and is never true for a
+# migrated repo, so forks are identified by name against GitHub's own list.
+migrated_github_forks() {
+	comm -12 \
+		<(curl -sS --max-time 30 -H "Authorization: Bearer $GITHUB_TOKEN" \
+			"https://api.github.com/users/$GITHUB_USER/repos?type=owner&per_page=100" |
+			jq -r '.[] | select(.fork) | .name' | sort) \
+		<(forgejo_repo_names | sort)
+}
+
 @test "forks=No: skips forked repos" {
 	forgejo_cleanup_repos
 	migrate_env
@@ -53,11 +64,8 @@ migrate_env() {
 	run bash "$BATS_TEST_DIRNAME/../github-forgejo-migrate.sh"
 	[ "$status" -eq 0 ]
 
-	# No migrated repo should be a fork
-	while IFS= read -r name; do
-		is_fork=$(forgejo_repo_field "$name" '.fork')
-		[ "$is_fork" = "false" ]
-	done < <(forgejo_repo_names)
+	# No GitHub fork should have arrived
+	[ -z "$(migrated_github_forks)" ]
 }
 
 @test "forks=Yes: includes forked repos" {
@@ -68,16 +76,8 @@ migrate_env() {
 	run bash "$BATS_TEST_DIRNAME/../github-forgejo-migrate.sh"
 	[ "$status" -eq 0 ]
 
-	# At least one repo should be a fork
-	found_fork=false
-	while IFS= read -r name; do
-		is_fork=$(forgejo_repo_field "$name" '.fork')
-		if [ "$is_fork" = "true" ]; then
-			found_fork=true
-			break
-		fi
-	done < <(forgejo_repo_names)
-	[ "$found_fork" = "true" ]
+	# At least one GitHub fork should have arrived
+	[ -n "$(migrated_github_forks)" ]
 }
 
 # ---- MIGRATE_ARCHIVE_STATUS ----
@@ -113,7 +113,8 @@ migrate_env() {
 		"https://api.github.com/users/$GITHUB_USER/repos?per_page=100&sort=pushed&direction=desc" \
 		| jq -r '.[].name')
 
-	mapfile -t migrated < <(forgejo_repo_names)
+	# /user/repos is not in creation order; ids are, so sort by id
+	mapfile -t migrated < <(_forgejo_api GET "/user/repos?limit=50" | jq -r 'sort_by(.id) | .[].name')
 
 	# Migrated repos must appear in the same relative order as GitHub's pushed-desc
 	prev_idx=-1

@@ -4,13 +4,14 @@
 # Requires: GITHUB_USER, GITHUB_TOKEN, Docker
 # Assumes: test user has both public and private repos
 
+# Top level, not setup_file: functions defined there do not reach the tests.
+source "$BATS_TEST_DIRNAME/helpers/forgejo.bash"
+
 setup_file() {
-	source "$BATS_TEST_DIRNAME/helpers/forgejo.bash"
 	forgejo_start
 }
 
 teardown_file() {
-	source "$BATS_TEST_DIRNAME/helpers/forgejo.bash"
 	forgejo_stop
 }
 
